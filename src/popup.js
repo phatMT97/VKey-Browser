@@ -1,87 +1,186 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const api = globalThis.browser || globalThis.chrome;
-const SESSION_MODES_KEY = "domainModes";
-let hostname = "";
-let rememberedMode = "default";
-let selectedRoute = "default";
+const MODES_KEY = "domainModes";
+const $ = (selector) => document.querySelector(selector);
 
-function updateEnabledState(enabled) {
-  document.querySelector("#routes").disabled = !enabled || !hostname;
-  document.querySelector("#status").textContent = enabled ? "" : "Đang tạm dừng";
+let hostname = "";
+let language = VKeyI18n.DEFAULT_LANGUAGE;
+let enabled = true;
+let rules = VKeyRules.normalizeRules([]);
+let modes = VKeyRules.normalizeDomainModes({});
+let selectedScope = "";
+let statusMessage = "";
+let nativeStatus = { status: "connecting", error: "" };
+
+function t(key, ...substitutions) {
+  return VKeyI18n.t(language, key, substitutions);
 }
 
-function updateRememberedState() {
-  const element = document.querySelector("#remembered");
+async function loadState() {
+  const local = await api.storage.local.get({
+    enabled: true,
+    rules: [],
+    persistModes: false,
+    language: VKeyI18n.DEFAULT_LANGUAGE,
+    [MODES_KEY]: {}
+  });
+  const modesSource = local.persistModes === true
+    ? local
+    : await api.storage.session.get({ [MODES_KEY]: {} });
+  enabled = local.enabled !== false;
+  rules = VKeyRules.normalizeRules(local.rules);
+  modes = VKeyRules.normalizeDomainModes(modesSource[MODES_KEY]);
+  language = VKeyI18n.normalizeLanguage(local.language);
+}
+
+function renderTitle() {
+  const title = $("#hostname");
+  title.replaceChildren();
   if (!hostname) {
-    element.textContent = "";
-  } else if (selectedRoute === "english") {
-    element.textContent = "Rule hard English đang được ưu tiên.";
-  } else if (rememberedMode === "vietnamese") {
-    element.textContent = "Phiên này đang nhớ: Vietnamese";
-  } else if (rememberedMode === "english") {
-    element.textContent = "Phiên này đang nhớ: English";
+    title.textContent = t("internalPage");
   } else {
-    element.textContent = "Chưa có trạng thái V/E cho website này.";
+    // Let a long hostname wrap after a dot instead of in the middle of a label.
+    hostname.split(".").forEach((label, index) => {
+      if (index) title.append(".", document.createElement("wbr"));
+      title.append(label);
+    });
   }
+  title.classList.toggle("long", hostname.length > 20);
+}
+
+function renderScope() {
+  const candidates = VKeyRules.scopeCandidates(hostname);
+  const preferred = VKeyRules.defaultScope(hostname, rules);
+  if (preferred && !candidates.includes(preferred)) candidates.push(preferred);
+  if (!candidates.includes(selectedScope)) selectedScope = preferred;
+  const select = $("#scope");
+  select.replaceChildren(...candidates.map((candidate) => {
+    const option = document.createElement("option");
+    option.value = candidate;
+    option.textContent = candidate;
+    return option;
+  }));
+  select.value = selectedScope;
+  select.disabled = !enabled;
+  $("#scope-row").hidden = candidates.length < 2;
+}
+
+function renderConnection() {
+  const element = $("#connection");
+  const known = ["connected", "connecting", "rejected", "unavailable"];
+  const state = known.includes(nativeStatus.status) ? nativeStatus.status : "error";
+  element.dataset.state = state === "connected" || state === "connecting" ? state : "error";
+  element.title = state === "connected" || state === "connecting" ? "" : nativeStatus.error || "";
+  if (state === "connected") element.textContent = t("connected");
+  else if (state === "connecting") element.textContent = t("connecting");
+  else if (state === "rejected") element.textContent = t("rejected", nativeStatus.error);
+  else if (state === "unavailable") element.textContent = t("statusUnavailable");
+  else element.textContent = t("disconnected");
+}
+
+function render() {
+  VKeyI18n.apply(document, language);
+  renderTitle();
+  $("#enabled").checked = enabled;
+
+  // Show the rule that actually governs this page, including one inherited
+  // from a parent domain, not just a rule stored under this exact hostname.
+  const rule = hostname ? VKeyRules.matchRule(hostname, rules) : null;
+  const route = rule ? rule.route : "default";
+  for (const input of document.querySelectorAll('input[name="route"]')) {
+    input.checked = input.value === route;
+  }
+  $("#routes").disabled = !enabled || !hostname;
+  renderScope();
+
+  let inherited = "";
+  if (rule && rule.route === "default") inherited = t("exceptionAt", rule.hostname);
+  else if (rule && rule.hostname !== hostname) inherited = t("inheritedFrom", rule.hostname);
+  $("#inherited").textContent = inherited;
+
+  const remembered = hostname ? VKeyRules.modeForHostname(hostname, modes) : "default";
+  let rememberedText = "";
+  if (!hostname) rememberedText = "";
+  else if (route === "english") rememberedText = t("hardEnglishWins");
+  else if (remembered === "vietnamese") rememberedText = t("rememberedVietnamese");
+  else if (remembered === "english") rememberedText = t("rememberedEnglish");
+  else rememberedText = t("rememberedNone");
+  $("#remembered").textContent = rememberedText;
+  $("#forget").hidden = remembered === "default";
+
+  $("#status").textContent = statusMessage || (enabled ? "" : t("paused"));
+  renderConnection();
 }
 
 async function updateNativeStatus() {
-  const element = document.querySelector("#connection");
   try {
     const state = await api.runtime.sendMessage({ type: "get-native-status" });
-    element.dataset.state = state && state.status ? state.status : "error";
-    if (state && state.status === "connected") {
-      element.textContent = "Đã kết nối VKey";
-    } else if (state && state.status === "connecting") {
-      element.textContent = "Đang kết nối VKey…";
-    } else {
-      element.textContent = "Chưa kết nối VKeyBrowserHost";
-      element.title = state && state.error ? state.error : "";
-    }
+    nativeStatus = state && state.status ? state : { status: "error", error: "" };
   } catch (error) {
-    element.dataset.state = "error";
-    element.textContent = "Không đọc được trạng thái kết nối";
-    element.title = error && error.message ? error.message : String(error);
+    nativeStatus = {
+      status: "unavailable",
+      error: error && error.message ? error.message : String(error)
+    };
   }
+  renderConnection();
 }
+
+async function run(task) {
+  try {
+    await task();
+  } catch (error) {
+    statusMessage = t("actionFailed", error && error.message ? error.message : String(error));
+  }
+  render();
+}
+
+$("#enabled").addEventListener("change", (event) => run(async () => {
+  enabled = event.target.checked;
+  await api.storage.local.set({ enabled });
+  statusMessage = enabled ? t("enabledStatus") : "";
+}));
+
+$("#scope").addEventListener("change", (event) => {
+  selectedScope = event.target.value;
+});
+
+$("#routes").addEventListener("change", (event) => run(async () => {
+  const route = event.target.value;
+  // Start from what is stored now, not what this popup loaded when it opened.
+  const stored = await api.storage.local.get({ rules: [] });
+  rules = VKeyRules.applyRoute(stored.rules, hostname, selectedScope, route);
+  await api.storage.local.set({ rules });
+  const effective = VKeyRules.matchRule(hostname, rules);
+  if (route !== "default") statusMessage = t("ruleSaved", selectedScope);
+  else if (effective && effective.route === "default") {
+    statusMessage = t("exceptionSaved", effective.hostname);
+  } else statusMessage = t("ruleRemoved");
+}));
+
+$("#forget").addEventListener("click", () => run(async () => {
+  const response = await api.runtime.sendMessage({ type: "forget-mode", hostname });
+  if (!response || response.ok !== true) throw new Error(response && response.error || "no response");
+  await loadState();
+  statusMessage = t("forgotSite");
+}));
+
+$("#options").addEventListener("click", () => api.runtime.openOptionsPage());
+
+api.storage.onChanged.addListener(() => {
+  loadState().then(render, () => {});
+});
 
 async function init() {
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-  hostname = VKeyRules.hostnameFromUrl(tab && tab.url);
-  document.querySelector("#hostname").textContent = hostname || "Trang nội bộ trình duyệt";
-  const [{ enabled = true, rules = [] }, session] = await Promise.all([
-    api.storage.local.get({ enabled: true, rules: [] }),
-    api.storage.session.get({ [SESSION_MODES_KEY]: {} })
-  ]);
-  const direct = VKeyRules.normalizeRules(rules).find((rule) => rule.hostname === hostname);
-  selectedRoute = direct ? direct.route : "default";
-  rememberedMode = VKeyRules.modeForHostname(hostname, session[SESSION_MODES_KEY]);
-  document.querySelector("#enabled").checked = enabled;
-  document.querySelector(`input[value="${selectedRoute}"]`).checked = true;
-  updateEnabledState(enabled);
-  updateRememberedState();
+  const candidate = VKeyRules.hostnameFromUrl(tab && tab.url);
+  hostname = VKeyRules.isValidHostname(candidate) ? candidate : "";
+  await loadState();
+  render();
   await updateNativeStatus();
+  // The background retries the native host when the popup opens; look again
+  // once that attempt has had time to succeed or fail.
   setTimeout(updateNativeStatus, 500);
+  setTimeout(updateNativeStatus, 1500);
 }
 
-document.querySelector("#enabled").addEventListener("change", async (event) => {
-  const enabled = event.target.checked;
-  await api.storage.local.set({ enabled });
-  updateEnabledState(enabled);
-  if (enabled) document.querySelector("#status").textContent = "Đã bật";
-});
-
-document.querySelector("#routes").addEventListener("change", async (event) => {
-  const { rules = [] } = await api.storage.local.get({ rules: [] });
-  const next = VKeyRules.normalizeRules(rules).filter((rule) => rule.hostname !== hostname);
-  if (event.target.value !== "default") next.push({ hostname, route: event.target.value });
-  await api.storage.local.set({ rules: VKeyRules.normalizeRules(next) });
-  selectedRoute = event.target.value;
-  updateRememberedState();
-  document.querySelector("#status").textContent = selectedRoute === "default"
-    ? "Đã bỏ rule hard"
-    : "Đã lưu rule hard";
-});
-
-document.querySelector("#options").addEventListener("click", () => api.runtime.openOptionsPage());
-init();
+run(init);

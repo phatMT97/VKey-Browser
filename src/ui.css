@@ -13,11 +13,33 @@
   --accent-text: #ff806e;
   --accent-ink: #202842;
   --danger: #ff9a9a;
+  --eyebrow: var(--brand-coral);
   font: 14px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* The pages follow the system theme; only the palette changes. */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --page: #f5f6fa;
+    --surface: #ffffff;
+    --surface-strong: #eef0f7;
+    --text: #1b2238;
+    --text-muted: #566079;
+    --border: #cbd2e1;
+    --accent-soft: rgb(254 90 70 / 0.1);
+    --accent-text: #c2331d;
+    --danger: #b3261e;
+    --eyebrow: var(--accent-text);
+  }
 }
 
 * {
   box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 body {
@@ -33,13 +55,13 @@ main {
 }
 
 .popup main {
-  width: 304px;
+  width: 320px;
   padding: 20px;
 }
 
 .eyebrow {
   margin: 0;
-  color: var(--brand-coral);
+  color: var(--eyebrow);
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.16em;
@@ -53,6 +75,20 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+h2 {
+  margin: 32px 0 12px;
+  color: var(--text);
+  font-size: 16px;
+}
+
+.popup h1 {
+  overflow-wrap: break-word;
+}
+
+.popup h1.long {
+  font-size: 18px;
+}
+
 .lede {
   max-width: 620px;
   color: var(--text-muted);
@@ -61,6 +97,7 @@ h1 {
 fieldset {
   display: grid;
   gap: 8px;
+  margin: 0;
   padding: 0;
   border: 0;
 }
@@ -93,29 +130,48 @@ label,
   box-shadow: inset 3px 0 0 var(--brand-coral);
 }
 
-.master-toggle {
+#routes:disabled label {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.toggle-row,
+.field {
   display: flex;
   min-height: 58px;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 
-.master-toggle span {
+.toggle-row span {
   display: grid;
   gap: 2px;
 }
 
-.master-toggle small {
+.toggle-row small {
   color: var(--text-muted);
 }
 
-.master-toggle input {
+.toggle-row input {
   width: 20px;
   height: 20px;
+  min-height: 0;
   flex: 0 0 auto;
   padding: 0;
+}
+
+.field {
+  min-height: 0;
+  color: var(--text-muted);
+}
+
+.field select {
+  min-width: 0;
+  max-width: 68%;
+  background: var(--page);
+  color: var(--text);
 }
 
 input[type="checkbox"],
@@ -124,7 +180,7 @@ input[type="radio"] {
 }
 
 .connection {
-  margin: 0 0 14px;
+  margin: 4px 0 14px;
   color: var(--text-muted);
   font-size: 12px;
 }
@@ -133,14 +189,19 @@ input[type="radio"] {
   color: var(--accent-text);
 }
 
-.connection[data-state="error"] {
+.connection[data-state="error"],
+.error {
   color: var(--danger);
 }
 
-.remembered {
+.note {
   margin: 10px 0 0;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.note:empty {
+  display: none;
 }
 
 button,
@@ -151,6 +212,16 @@ select {
   border-radius: 8px;
   padding: 9px 12px;
   font: inherit;
+}
+
+input[type="text"],
+input[type="search"] {
+  background: var(--surface);
+  color: var(--text);
+}
+
+input[type="radio"] {
+  min-height: 0;
 }
 
 button {
@@ -179,18 +250,28 @@ label:has(input:focus-visible) {
   outline-offset: 2px;
 }
 
-#options {
-  width: 100%;
-  margin-top: 12px;
+button.secondary {
   border-color: var(--border);
   background: transparent;
   color: var(--text);
 }
 
-#options:hover {
+button.secondary:hover {
   border-color: var(--brand-coral);
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+
+.popup button.secondary {
+  width: 100%;
+  margin-top: 12px;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
 }
 
 #add-form {
@@ -200,16 +281,21 @@ label:has(input:focus-visible) {
   margin: 24px 0 8px;
 }
 
-#add-form input,
 #add-form select {
   background: var(--surface);
   color: var(--text);
 }
 
+#search {
+  width: 100%;
+  margin-top: 12px;
+}
+
 .rule-list {
   display: grid;
   gap: 8px;
-  margin-top: 20px;
+  margin-top: 12px;
+  color: var(--text-muted);
 }
 
 .rule {
@@ -217,6 +303,11 @@ label:has(input:focus-visible) {
   grid-template-columns: 1fr auto auto;
   align-items: center;
   gap: 12px;
+  color: var(--text);
+}
+
+.rule span {
+  overflow-wrap: anywhere;
 }
 
 .rule select {
@@ -234,6 +325,7 @@ label:has(input:focus-visible) {
 
 .rule button:hover {
   border-color: var(--danger);
+  background: transparent;
   color: var(--danger);
 }
 
@@ -247,6 +339,7 @@ aside {
 
 #status {
   min-height: 20px;
+  margin: 10px 0 0;
   color: var(--accent-text);
 }
 
@@ -259,7 +352,8 @@ aside {
 }
 
 @media (max-width: 560px) {
-  #add-form {
+  #add-form,
+  .rule {
     grid-template-columns: 1fr;
   }
 }

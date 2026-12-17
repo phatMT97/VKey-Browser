@@ -9,25 +9,32 @@
 <body class="popup">
   <main>
     <p class="eyebrow">VKEY BROWSER</p>
-    <h1 id="hostname">Trang hiện tại</h1>
-    <label class="master-toggle">
+    <h1 id="hostname"></h1>
+    <label class="toggle-row">
       <span>
-        <strong>Bật điều hướng theo website</strong>
-        <small>Tắt để tạm dùng VKey như bình thường</small>
+        <strong data-i18n="masterTitle"></strong>
+        <small data-i18n="masterHintPopup"></small>
       </span>
       <input id="enabled" type="checkbox" role="switch">
     </label>
-    <p id="connection" class="connection" data-state="connecting" role="status">Đang kết nối VKey…</p>
+    <p id="connection" class="connection" data-state="connecting" role="status"></p>
+    <label id="scope-row" class="field" hidden>
+      <span data-i18n="scopeLabel"></span>
+      <select id="scope"></select>
+    </label>
     <fieldset id="routes">
-      <label><input type="radio" name="route" value="default"> Tự nhớ V/E theo hotkey</label>
-      <label><input type="radio" name="route" value="english"> Luôn gõ English (hard)</label>
-      <label><input type="radio" name="route" value="tsf"> TSF tương thích (hard)</label>
+      <label><input type="radio" name="route" value="default"> <span data-i18n="routeDefault"></span></label>
+      <label><input type="radio" name="route" value="english"> <span data-i18n="routeEnglish"></span></label>
+      <label><input type="radio" name="route" value="tsf"> <span data-i18n="routeTsf"></span></label>
     </fieldset>
-    <p id="remembered" class="remembered"></p>
+    <p id="inherited" class="note"></p>
+    <p id="remembered" class="note"></p>
+    <button id="forget" type="button" class="secondary" data-i18n="forgetSite" hidden></button>
     <p id="status" role="status"></p>
-    <button id="options" type="button">Quản lý tất cả tên miền</button>
+    <button id="options" type="button" class="secondary" data-i18n="manageAll"></button>
   </main>
   <script src="rules.js"></script>
+  <script src="i18n.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

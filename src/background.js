@@ -1,67 +1,125 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Chromium MV3 runs this as a service worker; Firefox MV3 runs it as an event
-// page and loads rules.js first through background.scripts.
+// page and loads rules.js and i18n.js first through background.scripts.
 if (typeof importScripts === "function" && typeof VKeyRules === "undefined") {
-  importScripts("rules.js");
+  importScripts("rules.js", "i18n.js");
 }
 
 const api = globalThis.browser || globalThis.chrome;
+const action = api.action || api.browserAction || null;
 const HOST_NAME = "io.github.phatmt97.vkey";
-const SESSION_MODES_KEY = "domainModes";
-let port = null;
-let reconnectTimer = null;
-let nativeMessageQueue = Promise.resolve();
-let rules = [];
-let domainModes = {};
-let enabled = true;
-let nativeState = { status: "connecting", error: "" };
+const MODES_KEY = "domainModes";
+// The native host expires a context 5 s after its last message and only
+// reports an accepted hotkey in reply to one, so this beat must stay short.
+const HEARTBEAT_MS = 2000;
+const RECONNECT_MIN_MS = 2000;
+const RECONNECT_MAX_MS = 60000;
+const EMPTY_CONTEXT = Object.freeze({ hostname: "", focused: false, tabId: null });
+const LOCAL_DEFAULTS = {
+  enabled: true,
+  rules: [],
+  persistModes: false,
+  syncRules: false,
+  language: VKeyI18n.DEFAULT_LANGUAGE,
+  syncError: "",
+  syncBase: null,
+  [MODES_KEY]: {}
+};
+const BADGES = {
+  "off": { text: "OFF", color: "#6b7280", textColor: "#ffffff", title: "titleOff" },
+  "none": { text: "", title: "titleNone" },
+  "hard-english": { text: "EN", color: "#fe5a46", textColor: "#202842", title: "titleHardEnglish" },
+  "tsf": { text: "TSF", color: "#fe5a46", textColor: "#202842", title: "titleTsf" },
+  "vietnamese": { text: "V", color: "#222b48", textColor: "#ffffff", title: "titleVietnamese" },
+  "english": { text: "E", color: "#222b48", textColor: "#ffffff", title: "titleEnglish" }
+};
 
+let port = null;
+let reconnectDelay = RECONNECT_MIN_MS;
+let nextConnectAt = 0;
+let nativeState = { status: "connecting", error: "" };
+let enabled = true;
+let rules = VKeyRules.normalizeRules([]);
+let domainModes = VKeyRules.normalizeDomainModes({});
+let persistModes = false;
+let syncRules = false;
+let syncError = "";
+// The rule list this device and storage.sync last agreed on, or null.
+let syncBase = null;
+let language = VKeyI18n.DEFAULT_LANGUAGE;
+let publishSequence = 0;
+let detectedVivaldi = false;
+// Everything that changes state runs through this chain, one step at a time.
+let work = Promise.resolve();
+const badgeCache = new Map();
+
+function enqueue(task) {
+  const result = work.then(task);
+  work = result.catch(() => {});
+  return result;
+}
+
+function same(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function errorText(error, fallback) {
+  return error && error.message ? error.message : (error ? String(error) : fallback);
+}
+
+// The host matches this name against the foreground process, so a wrong guess
+// silently disables routing. Brave, Vivaldi and Cốc Cốc send Chrome's user
+// agent: brands, the Vivaldi-only tab field and the chrome.coccoc extension
+// namespace identify them instead.
 function browserExe() {
-  const ua = navigator.userAgent.toLowerCase();
-  if (ua.includes("edg/")) return "msedge.exe";
-  if (navigator.brave || ua.includes("brave/")) return "brave.exe";
-  if (ua.includes("vivaldi/")) return "vivaldi.exe";
-  if (ua.includes("opr/")) return "opera.exe";
+  const ua = String(navigator.userAgent || "").toLowerCase();
+  const brands = navigator.userAgentData && Array.isArray(navigator.userAgentData.brands)
+    ? navigator.userAgentData.brands.map((item) => String(item && item.brand).toLowerCase())
+    : [];
+  const hasBrand = (name) => brands.some((brand) => brand.includes(name));
   if (ua.includes("firefox/")) return "firefox.exe";
+  if (ua.includes("edg/") || hasBrand("microsoft edge")) return "msedge.exe";
+  if (navigator.brave || ua.includes("brave/") || hasBrand("brave")) return "brave.exe";
+  if (detectedVivaldi || ua.includes("vivaldi/") || hasBrand("vivaldi")) return "vivaldi.exe";
+  if (ua.includes("opr/") || hasBrand("opera")) return "opera.exe";
+  const hasCocCocApi = [api, globalThis.chrome].some((ns) => ns && ns.coccoc !== undefined);
+  if (hasCocCocApi || ua.includes("coc_coc_browser/")) return "browser.exe";
   return "chrome.exe";
 }
 
+function scheduleReconnect() {
+  nextConnectAt = Date.now() + reconnectDelay;
+  reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+}
+
 function connect() {
-  if (port) return;
+  if (port || Date.now() < nextConnectAt) return;
   nativeState = { status: "connecting", error: "" };
   try {
     const nativePort = api.runtime.connectNative(HOST_NAME);
     port = nativePort;
     nativePort.onMessage.addListener((message) => {
+      if (port !== nativePort) return;
       if (message && message.ok === false) {
-        nativeState = { status: "error", error: message.error || "Native host rejected context" };
+        nativeState = { status: "rejected", error: message.error || "unknown" };
         return;
       }
       nativeState = { status: "connected", error: "" };
-      nativeMessageQueue = nativeMessageQueue
-        .then(() => rememberNativeMode(message))
-        .catch(() => {});
+      reconnectDelay = RECONNECT_MIN_MS;
+      enqueue(() => rememberNativeMode(message)).catch(() => {});
     });
-    nativePort.onDisconnect.addListener(() => {
+    nativePort.onDisconnect.addListener((disconnected) => {
+      // Chromium reports the reason in runtime.lastError, Firefox on the port.
+      const error = (disconnected && disconnected.error) || api.runtime.lastError;
       if (port !== nativePort) return;
-      const error = api.runtime.lastError;
-      nativeState = {
-        status: "error",
-        error: error && error.message ? error.message : "Native host disconnected"
-      };
+      nativeState = { status: "error", error: errorText(error, "Native host disconnected") };
       port = null;
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(connect, 2000);
+      scheduleReconnect();
     });
-    publishActiveContext();
   } catch (error) {
-    nativeState = {
-      status: "error",
-      error: error && error.message ? error.message : String(error)
-    };
+    nativeState = { status: "error", error: errorText(error, "Native host unavailable") };
     port = null;
-    clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(connect, 5000);
+    scheduleReconnect();
   }
 }
 
@@ -72,48 +130,124 @@ function send(message) {
     port.postMessage(message);
   } catch (_) {
     port = null;
-    clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(connect, 2000);
+    scheduleReconnect();
   }
 }
 
-async function getActiveContext() {
-  const windows = await api.windows.getLastFocused({ populate: true });
-  const tab = windows && windows.tabs && windows.tabs.find((item) => item.active);
-  const hostname = tab ? VKeyRules.hostnameFromUrl(tab.url) : "";
-  return { hostname, focused: Boolean(windows && windows.focused && hostname) };
+function safeHostnameFromUrl(url) {
+  const hostname = VKeyRules.hostnameFromUrl(url);
+  // IPv6 literals and names with "_" are rejected by the host; treat them like
+  // internal pages instead of sending a context that would only bounce.
+  return VKeyRules.isValidHostname(hostname) ? hostname : "";
 }
 
-function nativeContext(hostname, focused) {
-  const contextActive = enabled && focused;
+async function getActiveContext() {
+  const focusedWindow = await api.windows.getLastFocused();
+  if (!focusedWindow) return EMPTY_CONTEXT;
+  const [tab] = await api.tabs.query({ active: true, windowId: focusedWindow.id });
+  if (!tab) return EMPTY_CONTEXT;
+  if (tab.vivExtData !== undefined) detectedVivaldi = true;
+  const hostname = safeHostnameFromUrl(tab.url);
+  return {
+    hostname,
+    focused: Boolean(focusedWindow.focused && hostname),
+    tabId: tab.id === undefined ? null : tab.id
+  };
+}
+
+function nativeContext(context) {
+  const contextActive = enabled && context.focused;
   const resolved = contextActive
-    ? VKeyRules.contextForHostname(enabled, hostname, rules, domainModes)
+    ? VKeyRules.contextForHostname(true, context.hostname, rules, domainModes)
     : { route: "default", mode: "default" };
   return {
     protocol: VKeyRules.NATIVE_PROTOCOL,
     browser: browserExe(),
-    hostname,
+    // Nothing is routed while paused or unfocused, so no hostname leaves.
+    hostname: contextActive ? context.hostname : "",
     route: resolved.route,
     mode: resolved.mode,
     focused: contextActive
   };
 }
 
-async function publishActiveContext() {
+function updateBadge(tabId, hostname) {
+  if (!action || tabId === null || tabId === undefined) return;
+  const status = VKeyRules.statusForContext(enabled, hostname, rules, domainModes);
+  const signature = `${status}|${hostname}|${language}`;
+  if (badgeCache.get(tabId) === signature) return;
+  badgeCache.set(tabId, signature);
+  const badge = BADGES[status];
+  const quiet = (call) => {
+    try {
+      const pending = call();
+      if (pending && typeof pending.catch === "function") {
+        pending.catch(() => badgeCache.delete(tabId));
+      }
+    } catch (_) {
+      badgeCache.delete(tabId);
+    }
+  };
+  quiet(() => action.setBadgeText({ tabId, text: badge.text }));
+  if (badge.text) {
+    quiet(() => action.setBadgeBackgroundColor({ tabId, color: badge.color }));
+    if (typeof action.setBadgeTextColor === "function") {
+      quiet(() => action.setBadgeTextColor({ tabId, color: badge.textColor }));
+    }
+  }
+  quiet(() => action.setTitle({ tabId, title: VKeyI18n.t(language, badge.title, [hostname]) }));
+}
+
+async function refreshBadges() {
+  if (!action) return;
+  await ready;
   try {
-    const context = await getActiveContext();
-    send(nativeContext(context.hostname, context.focused));
+    for (const tab of await api.tabs.query({ active: true })) {
+      updateBadge(tab.id, safeHostnameFromUrl(tab.url));
+    }
   } catch (_) {
-    send(nativeContext("", false));
+    // Badges are cosmetic; the next tab event retries.
   }
 }
 
+async function publishActiveContext() {
+  await ready;
+  const sequence = ++publishSequence;
+  let context = EMPTY_CONTEXT;
+  try {
+    context = await getActiveContext();
+  } catch (_) {
+    context = EMPTY_CONTEXT;
+  }
+  // A newer publish started while this one was reading the tab: let it win.
+  if (sequence !== publishSequence) return;
+  send(nativeContext(context));
+  updateBadge(context.tabId, context.hostname);
+}
+
+function stateChanged() {
+  return Promise.all([publishActiveContext(), refreshBadges()]);
+}
+
+function modesArea() {
+  return persistModes ? api.storage.local : api.storage.session;
+}
+
+async function saveModes(next) {
+  const normalized = VKeyRules.normalizeDomainModes(next);
+  if (same(normalized, domainModes)) return;
+  domainModes = normalized;
+  await modesArea().set({ [MODES_KEY]: domainModes });
+  await stateChanged();
+}
+
 async function rememberNativeMode(message) {
+  await ready;
   const mode = VKeyRules.modeFromNativeMessage(message);
   if (!mode || !enabled) return;
 
   const eventHostname = VKeyRules.normalizeHostname(message.hostname);
-  if (!eventHostname || !/^[a-z0-9.-]+$/.test(eventHostname)) return;
+  if (!VKeyRules.isValidHostname(eventHostname)) return;
 
   // Configured English is a hard rule, equivalent to a hard app exclusion:
   // hotkeys must not overwrite the remembered soft state for this hostname.
@@ -122,48 +256,228 @@ async function rememberNativeMode(message) {
   if (VKeyRules.routeForHostname(eventHostname, rules) === "english") return;
   if (VKeyRules.modeForHostname(eventHostname, domainModes) === mode) return;
 
-  domainModes = {
-    ...VKeyRules.normalizeDomainModes(domainModes),
-    [eventHostname]: mode
-  };
-  await api.storage.session.set({ [SESSION_MODES_KEY]: domainModes });
-  await publishActiveContext();
+  await saveModes({ ...domainModes, [eventHostname]: mode });
+}
+
+async function forgetModes(hostname) {
+  await ready;
+  if (hostname === null) {
+    await saveModes({});
+    return;
+  }
+  const target = VKeyRules.normalizeHostname(hostname);
+  const next = { ...domainModes };
+  delete next[target];
+  await saveModes(next);
+}
+
+async function setSyncError(text) {
+  if (text === syncError) return;
+  syncError = text;
+  await api.storage.local.set({ syncError });
+}
+
+async function readSyncRules() {
+  const stored = await api.storage.sync.get({ rules: null });
+  return Array.isArray(stored.rules) ? VKeyRules.normalizeRules(stored.rules) : null;
+}
+
+// Brings this device and storage.sync into agreement. Changes can be missed
+// in both directions (the browser was closed, the worker was asleep), so this
+// compares both sides with the list they last agreed on instead of trusting
+// whichever change event happened to arrive:
+//   only the other device changed -> take its list
+//   only this device changed      -> publish ours
+//   both changed, or first sync   -> keep the union, this device winning ties
+// Returns true when the local rules changed.
+async function reconcileSync() {
+  if (!syncRules || !api.storage.sync) return false;
+  let changed = false;
+  try {
+    const remote = await readSyncRules();
+    let next = rules;
+    if (remote && !same(remote, rules)) {
+      if (syncBase && same(rules, syncBase)) next = remote;
+      else if (!syncBase || !same(remote, syncBase)) {
+        next = VKeyRules.normalizeRules([...remote, ...rules]);
+      }
+    }
+    if (!same(next, rules)) {
+      rules = next;
+      changed = true;
+      await api.storage.local.set({ rules });
+    }
+    if (!remote || !same(next, remote)) await api.storage.sync.set({ rules: next });
+    if (!syncBase || !same(next, syncBase)) {
+      syncBase = next;
+      await api.storage.local.set({ syncBase });
+    }
+    await setSyncError("");
+  } catch (error) {
+    // Typically the 8 KB per-item quota: keep working locally and say so.
+    await setSyncError(errorText(error, "storage.sync"));
+  }
+  return changed;
+}
+
+async function handleStorageChange(changes, area) {
+  await ready;
+  let dirty = false;
+  if (area === "local") {
+    if (changes.enabled) {
+      const next = changes.enabled.newValue !== false;
+      dirty = dirty || next !== enabled;
+      enabled = next;
+    }
+    if (changes.language) {
+      const next = VKeyI18n.normalizeLanguage(changes.language.newValue);
+      dirty = dirty || next !== language;
+      language = next;
+    }
+    if (changes.rules) {
+      const next = VKeyRules.normalizeRules(changes.rules.newValue);
+      if (!same(next, rules)) {
+        rules = next;
+        dirty = true;
+      }
+      dirty = (await reconcileSync()) || dirty;
+    }
+    // A settings write can be what woke the worker, in which case loadState
+    // has already read the new value. Compare the change's own old and new
+    // values, never the in-memory copy, to see that something switched.
+    if (changes.persistModes) {
+      const next = changes.persistModes.newValue === true;
+      persistModes = next;
+      if (next !== (changes.persistModes.oldValue === true)) {
+        // Move the remembered modes so only one storage area ever holds them.
+        const from = next ? api.storage.session : api.storage.local;
+        const to = next ? api.storage.local : api.storage.session;
+        const stored = await from.get({ [MODES_KEY]: {} });
+        const moved = VKeyRules.normalizeDomainModes(stored[MODES_KEY]);
+        dirty = dirty || !same(moved, domainModes);
+        domainModes = moved;
+        await to.set({ [MODES_KEY]: moved });
+        await from.remove(MODES_KEY);
+      }
+    }
+    if (changes.syncRules) {
+      const next = changes.syncRules.newValue === true;
+      syncRules = next;
+      if (next !== (changes.syncRules.oldValue === true)) {
+        if (next) {
+          dirty = (await reconcileSync()) || dirty;
+        } else {
+          // Forget the agreement so turning sync back on merges again.
+          syncBase = null;
+          await api.storage.local.remove("syncBase");
+          await setSyncError("");
+        }
+      }
+    }
+  } else if (area === "sync") {
+    if (changes.rules) dirty = (await reconcileSync()) || dirty;
+  }
+  if (changes[MODES_KEY] && area === (persistModes ? "local" : "session")) {
+    const next = VKeyRules.normalizeDomainModes(changes[MODES_KEY].newValue);
+    if (!same(next, domainModes)) {
+      domainModes = next;
+      dirty = true;
+    }
+  }
+  if (dirty) await stateChanged();
+}
+
+async function cycleRouteForActiveTab() {
+  await ready;
+  const context = await getActiveContext();
+  if (!context.hostname) return;
+  const scope = VKeyRules.defaultScope(context.hostname, rules);
+  const route = VKeyRules.nextRoute(VKeyRules.routeForHostname(context.hostname, rules));
+  await api.storage.local.set({
+    rules: VKeyRules.applyRoute(rules, context.hostname, scope, route)
+  });
 }
 
 async function loadState() {
   const [stored, session] = await Promise.all([
-    api.storage.local.get({ enabled: true, rules: [] }),
-    api.storage.session.get({ [SESSION_MODES_KEY]: {} })
+    api.storage.local.get(LOCAL_DEFAULTS),
+    api.storage.session.get({ [MODES_KEY]: {} })
   ]);
   enabled = stored.enabled !== false;
   rules = VKeyRules.normalizeRules(stored.rules);
-  domainModes = VKeyRules.normalizeDomainModes(session[SESSION_MODES_KEY]);
+  persistModes = stored.persistModes === true;
+  syncRules = stored.syncRules === true;
+  syncError = typeof stored.syncError === "string" ? stored.syncError : "";
+  syncBase = Array.isArray(stored.syncBase) ? VKeyRules.normalizeRules(stored.syncBase) : null;
+  language = VKeyI18n.normalizeLanguage(stored.language);
+  domainModes = VKeyRules.normalizeDomainModes((persistModes ? stored : session)[MODES_KEY]);
 }
 
-api.runtime.onInstalled.addListener(async () => { await loadState(); connect(); });
-api.runtime.onStartup.addListener(async () => { await loadState(); connect(); });
-api.tabs.onActivated.addListener(publishActiveContext);
-api.tabs.onUpdated.addListener((_tabId, change) => {
-  if (change.url || change.status === "complete") publishActiveContext();
-});
-api.windows.onFocusChanged.addListener(publishActiveContext);
-api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message && message.type === "get-native-status") {
-    sendResponse(nativeState);
-  }
-});
-api.storage.onChanged.addListener(async (changes, area) => {
-  if (area === "local" && (changes.enabled || changes.rules)) {
-    const stored = await api.storage.local.get({ enabled: true, rules: [] });
-    enabled = stored.enabled !== false;
-    rules = VKeyRules.normalizeRules(stored.rules);
-    await publishActiveContext();
-  }
-  if (area === "session" && changes[SESSION_MODES_KEY]) {
-    domainModes = VKeyRules.normalizeDomainModes(changes[SESSION_MODES_KEY].newValue);
-    await publishActiveContext();
-  }
-});
+// Tab events can wake the worker before storage has been read. Every publish
+// waits for this, so a hard rule is never briefly reported as "default".
+const ready = loadState().catch(() => {});
 
-loadState().then(connect);
-setInterval(publishActiveContext, 2000);
+// Registered only so browser start and install/update wake the worker; the
+// top-level code below does the actual initialization on every start.
+api.runtime.onInstalled.addListener(() => {});
+api.runtime.onStartup.addListener(() => {});
+api.tabs.onActivated.addListener(() => {
+  publishActiveContext();
+  refreshBadges();
+});
+api.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (!change.url && !change.status) return;
+  // Navigation resets a tab's badge in the browser; forget ours as well.
+  badgeCache.delete(tabId);
+  if (tab && tab.active === false) return;
+  publishActiveContext();
+  refreshBadges();
+});
+if (api.tabs.onRemoved) {
+  api.tabs.onRemoved.addListener((tabId) => badgeCache.delete(tabId));
+}
+api.windows.onFocusChanged.addListener(() => {
+  publishActiveContext();
+});
+api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || typeof message.type !== "string") return undefined;
+  if (message.type === "get-native-status") {
+    if (!port) {
+      // Someone is looking at the popup: retry now instead of waiting out the
+      // backoff. The popup asks again shortly and sees the result.
+      reconnectDelay = RECONNECT_MIN_MS;
+      nextConnectAt = 0;
+      publishActiveContext();
+    }
+    sendResponse(nativeState);
+    return undefined;
+  }
+  if (message.type === "forget-mode" || message.type === "forget-all-modes") {
+    const hostname = message.type === "forget-mode" ? String(message.hostname || "") : null;
+    enqueue(() => forgetModes(hostname)).then(
+      () => sendResponse({ ok: true }),
+      (error) => sendResponse({ ok: false, error: errorText(error, "failed") })
+    );
+    return true;
+  }
+  return undefined;
+});
+api.storage.onChanged.addListener((changes, area) => {
+  enqueue(() => handleStorageChange(changes, area)).catch(() => {});
+});
+if (api.commands && api.commands.onCommand) {
+  api.commands.onCommand.addListener((command) => {
+    if (command === "cycle-route") enqueue(cycleRouteForActiveTab).catch(() => {});
+  });
+}
+
+ready.then(stateChanged);
+// Another device may have changed the synced rules while this one was closed.
+ready.then(() => enqueue(async () => {
+  if (await reconcileSync()) await stateChanged();
+})).catch(() => {});
+setInterval(() => {
+  // With no host and the backoff still running there is nothing to send, and
+  // skipping the tick lets an idle worker go back to sleep.
+  if (port || Date.now() >= nextConnectAt) publishActiveContext();
+}, HEARTBEAT_MS);

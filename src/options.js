@@ -1,77 +1,226 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const api = globalThis.browser || globalThis.chrome;
-let rules = [];
+const MAX_IMPORT_BYTES = 1024 * 1024;
+const SEARCH_THRESHOLD = 6;
+const $ = (selector) => document.querySelector(selector);
 
-function updateEnabledState(enabled) {
-  document.querySelector("#enabled").checked = enabled;
+let rules = VKeyRules.normalizeRules([]);
+let language = VKeyI18n.DEFAULT_LANGUAGE;
+let settings = { enabled: true, persistModes: false, syncRules: false, syncError: "" };
+let filter = "";
+let statusMessage = "";
+let shortcut = "";
+
+function t(key, ...substitutions) {
+  return VKeyI18n.t(language, key, substitutions);
 }
 
-async function save() {
-  rules = VKeyRules.normalizeRules(rules);
+async function loadState() {
+  const stored = await api.storage.local.get({
+    enabled: true,
+    rules: [],
+    persistModes: false,
+    syncRules: false,
+    syncError: "",
+    language: VKeyI18n.DEFAULT_LANGUAGE
+  });
+  rules = VKeyRules.normalizeRules(stored.rules);
+  language = VKeyI18n.normalizeLanguage(stored.language);
+  settings = {
+    enabled: stored.enabled !== false,
+    persistModes: stored.persistModes === true,
+    syncRules: stored.syncRules === true,
+    syncError: typeof stored.syncError === "string" ? stored.syncError : ""
+  };
+}
+
+// Rules are always changed from what is stored right now. The popup, the
+// keyboard shortcut and sync can all write while this page stays open.
+async function changeRules(change) {
+  const stored = await api.storage.local.get({ rules: [] });
+  rules = VKeyRules.normalizeRules(change(VKeyRules.normalizeRules(stored.rules)));
   await api.storage.local.set({ rules });
-  render();
 }
 
-function render() {
-  const root = document.querySelector("#rules");
+function routeSelect(rule) {
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", t("routeFor", rule.hostname));
+  const choices = [["english", "optionEnglish"], ["tsf", "optionTsf"]];
+  // "Remember V/E" only means something under a parent domain's hard rule.
+  if (rule.route === "default" || VKeyRules.hasHardParent(rule.hostname, rules)) {
+    choices.push(["default", "optionException"]);
+  }
+  for (const [value, label] of choices) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = t(label);
+    option.selected = rule.route === value;
+    select.append(option);
+  }
+  select.addEventListener("change", () => run(async () => {
+    const route = select.value;
+    await changeRules((current) => current.map((item) =>
+      item.hostname === rule.hostname ? { hostname: item.hostname, route } : item));
+    statusMessage = t("updated", rule.hostname);
+  }));
+  return select;
+}
+
+function renderRules() {
+  const root = $("#rules");
+  const needle = filter.trim().toLowerCase();
+  const visible = needle ? rules.filter((rule) => rule.hostname.includes(needle)) : rules;
+  $("#search").hidden = rules.length < SEARCH_THRESHOLD && !needle;
   root.replaceChildren();
-  for (const rule of rules) {
+  for (const rule of visible) {
     const row = document.createElement("div");
     row.className = "rule";
     const text = document.createElement("span");
     text.textContent = rule.hostname;
-    const route = document.createElement("select");
-    route.setAttribute("aria-label", `Chế độ cho ${rule.hostname}`);
-    for (const [value, label] of [["english", "English (hard)"], ["tsf", "TSF tương thích (hard)"]]) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      option.selected = rule.route === value;
-      route.append(option);
-    }
-    route.addEventListener("change", async () => {
-      rules = rules.map((item) => item.hostname === rule.hostname
-        ? { ...item, route: route.value }
-        : item);
-      await save();
-      document.querySelector("#status").textContent = "Đã cập nhật";
-    });
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.textContent = "Xóa";
-    remove.addEventListener("click", async () => {
-      rules = rules.filter((item) => item.hostname !== rule.hostname);
-      await save();
-    });
-    row.append(text, route, remove);
+    remove.textContent = t("remove");
+    remove.setAttribute("aria-label", t("removeFor", rule.hostname));
+    remove.addEventListener("click", () => run(async () => {
+      await changeRules((current) => current.filter((item) => item.hostname !== rule.hostname));
+      statusMessage = t("removed", rule.hostname);
+    }));
+    row.append(text, routeSelect(rule), remove);
     root.append(row);
   }
-  if (!rules.length) root.textContent = "Chưa có quy tắc nào.";
+  if (!visible.length) root.textContent = t(rules.length ? "noMatches" : "noRules");
 }
 
-document.querySelector("#add-form").addEventListener("submit", async (event) => {
+function render() {
+  VKeyI18n.apply(document, language);
+  document.title = t("optionsTitle");
+  $("#enabled").checked = settings.enabled;
+  $("#persist-modes").checked = settings.persistModes;
+  $("#sync-rules").checked = settings.syncRules;
+  $("#language").value = language;
+  $("#sync-error").hidden = !settings.syncError;
+  $("#sync-error").textContent = settings.syncError ? t("syncError", settings.syncError) : "";
+  $("#shortcut").textContent = t("shortcutHint", shortcut || t("shortcutUnset"));
+  $("#status").textContent = statusMessage;
+  renderRules();
+}
+
+async function run(task) {
+  try {
+    await task();
+  } catch (error) {
+    statusMessage = t("actionFailed", error && error.message ? error.message : String(error));
+  }
+  render();
+}
+
+function bindSetting(selector, key) {
+  $(selector).addEventListener("change", (event) => run(async () => {
+    settings[key] = event.target.checked;
+    await api.storage.local.set({ [key]: settings[key] });
+    statusMessage = "";
+  }));
+}
+
+$("#add-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const hostname = VKeyRules.normalizeHostname(document.querySelector("#hostname-input").value);
-  if (!hostname || !/^[a-z0-9.-]+$/.test(hostname)) {
-    document.querySelector("#status").textContent = "Tên miền không hợp lệ";
+  run(async () => {
+    const hostname = VKeyRules.parseHostnameInput($("#hostname-input").value);
+    if (!hostname) {
+      statusMessage = t("invalidHostname");
+      return;
+    }
+    const route = $("#route-input").value;
+    await changeRules((current) => current
+      .filter((item) => item.hostname !== hostname)
+      .concat({ hostname, route }));
+    event.target.reset();
+    statusMessage = t("saved", hostname);
+  });
+});
+
+$("#search").addEventListener("input", (event) => {
+  filter = event.target.value;
+  renderRules();
+});
+
+bindSetting("#persist-modes", "persistModes");
+bindSetting("#sync-rules", "syncRules");
+
+$("#enabled").addEventListener("change", (event) => run(async () => {
+  settings.enabled = event.target.checked;
+  await api.storage.local.set({ enabled: settings.enabled });
+  statusMessage = settings.enabled ? t("enabledStatus") : t("paused");
+}));
+
+$("#language").addEventListener("change", (event) => run(async () => {
+  language = VKeyI18n.normalizeLanguage(event.target.value);
+  await api.storage.local.set({ language });
+  statusMessage = "";
+}));
+
+$("#forget-all").addEventListener("click", () => run(async () => {
+  const response = await api.runtime.sendMessage({ type: "forget-all-modes" });
+  if (!response || response.ok !== true) throw new Error(response && response.error || "no response");
+  statusMessage = t("forgotAll");
+}));
+
+$("#export").addEventListener("click", () => run(async () => {
+  await loadState();
+  const payload = JSON.stringify({ app: "vkey-browser", version: 1, rules }, null, 2);
+  const url = URL.createObjectURL(new Blob([`${payload}\n`], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "vkey-browser-rules.json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  statusMessage = t("exported", rules.length);
+}));
+
+$("#import").addEventListener("click", () => $("#import-file").click());
+
+$("#import-file").addEventListener("change", (event) => run(async () => {
+  const [file] = event.target.files;
+  event.target.value = "";
+  if (!file) return;
+  let imported = null;
+  if (file.size <= MAX_IMPORT_BYTES) {
+    try {
+      const parsed = JSON.parse(await file.text());
+      const list = Array.isArray(parsed) ? parsed : parsed && parsed.rules;
+      if (Array.isArray(list)) imported = list;
+    } catch (_) {
+      imported = null;
+    }
+  }
+  const usable = imported ? VKeyRules.normalizeRules(imported).length : 0;
+  if (!imported || (imported.length > 0 && usable === 0)) {
+    statusMessage = t("importInvalid");
     return;
   }
-  rules = rules.filter((item) => item.hostname !== hostname);
-  rules.push({ hostname, route: document.querySelector("#route-input").value });
-  await save();
-  event.target.reset();
-  document.querySelector("#status").textContent = "Đã lưu";
+  // Merge instead of replace: imported entries win on the same hostname and
+  // everything else already configured stays.
+  await changeRules((current) => current.concat(imported));
+  statusMessage = t("imported", usable);
+}));
+
+api.storage.onChanged.addListener((_changes, area) => {
+  if (area === "local") loadState().then(render, () => {});
 });
 
-document.querySelector("#enabled").addEventListener("change", async (event) => {
-  const enabled = event.target.checked;
-  await api.storage.local.set({ enabled });
-  updateEnabledState(enabled);
-  document.querySelector("#status").textContent = enabled ? "Đã bật" : "Đang tạm dừng";
-});
+async function init() {
+  await loadState();
+  if (api.commands && api.commands.getAll) {
+    try {
+      const commands = await api.commands.getAll();
+      const command = commands.find((item) => item.name === "cycle-route");
+      shortcut = command && command.shortcut ? command.shortcut : "";
+    } catch (_) {
+      shortcut = "";
+    }
+  }
+}
 
-api.storage.local.get({ enabled: true, rules: [] }).then((stored) => {
-  rules = VKeyRules.normalizeRules(stored.rules);
-  render();
-  updateEnabledState(stored.enabled !== false);
-});
+run(init);
