@@ -194,6 +194,18 @@ input[type="radio"] {
   color: var(--danger);
 }
 
+.update {
+  display: block;
+  margin: 0 0 14px;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.update[hidden] {
+  display: none;
+}
+
 .note {
   margin: 10px 0 0;
   color: var(--text-muted);

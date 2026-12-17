@@ -38,6 +38,7 @@
       exceptionSaved: "Đã thêm ngoại lệ cho $1",
       manageAll: "Quản lý tất cả tên miền",
       actionFailed: "Không thực hiện được: $1",
+      updateAvailable: "Có bản mới $1 — tải trên GitHub",
 
       optionsTitle: "VKey Browser — Tên miền",
       optionsHeading: "Điều hướng theo tên miền",
@@ -114,6 +115,7 @@
       exceptionSaved: "Exception added for $1",
       manageAll: "Manage all domains",
       actionFailed: "That did not work: $1",
+      updateAvailable: "Version $1 is available — get it on GitHub",
 
       optionsTitle: "VKey Browser — Domains",
       optionsHeading: "Per-domain routing",

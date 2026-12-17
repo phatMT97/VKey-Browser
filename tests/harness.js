@@ -29,7 +29,9 @@ async function flushTasks() {
 // storageDelay (ms) to make the first reads slow, connectFails to simulate a
 // missing native host, wakeEvent / wakeStorageChange to deliver an event during
 // startup,
-// userAgent/brands/tabExtra/chromeExtra to vary browser detection.
+// userAgent/brands/tabExtra/chromeExtra to vary browser detection,
+// version of the running extension, latestTag of the newest GitHub release
+// (none by default, which GitHub answers with 404), fetchFails for no network.
 async function startBackground(options = {}) {
   const data = {
     local: { enabled: true, rules: [], ...options.local },
@@ -42,8 +44,11 @@ async function startBackground(options = {}) {
     now: 1_000_000,
     connectAttempts: 0,
     connectFails: options.connectFails === true,
-    syncSetFails: false
+    syncSetFails: false,
+    latestTag: options.latestTag,
+    fetchFails: options.fetchFails === true
   };
+  const fetches = [];
   const storageChanged = eventTarget();
   const posted = [];
   const badges = [];
@@ -109,6 +114,7 @@ async function startBackground(options = {}) {
       onInstalled: events.onInstalled,
       onStartup: events.onStartup,
       onMessage: events.onMessage,
+      getManifest() { return { version: options.version || "0.2.0" }; },
       lastError: null
     },
     storage: {
@@ -148,6 +154,16 @@ async function startBackground(options = {}) {
       userAgentData: options.brands ? { brands: options.brands } : undefined
     },
     Date: { now: () => state.now },
+    async fetch(url) {
+      fetches.push(url);
+      if (state.fetchFails) throw new TypeError("Failed to fetch");
+      const found = state.latestTag !== undefined;
+      return {
+        ok: found,
+        status: found ? 200 : 404,
+        async json() { return found ? { tag_name: state.latestTag } : { message: "Not Found" }; }
+      };
+    },
     URL,
     Promise,
     setTimeout,
@@ -172,6 +188,7 @@ async function startBackground(options = {}) {
     state,
     posted,
     badges,
+    fetches,
     events,
     // The same storage areas the popup and options page write to.
     storage: api.storage,

@@ -11,6 +11,7 @@ let modes = VKeyRules.normalizeDomainModes({});
 let selectedScope = "";
 let statusMessage = "";
 let nativeStatus = { status: "connecting", error: "" };
+let latestVersion = "";
 
 function t(key, ...substitutions) {
   return VKeyI18n.t(language, key, substitutions);
@@ -22,6 +23,7 @@ async function loadState() {
     rules: [],
     persistModes: false,
     language: VKeyI18n.DEFAULT_LANGUAGE,
+    latestVersion: "",
     [MODES_KEY]: {}
   });
   const modesSource = local.persistModes === true
@@ -31,6 +33,7 @@ async function loadState() {
   rules = VKeyRules.normalizeRules(local.rules);
   modes = VKeyRules.normalizeDomainModes(modesSource[MODES_KEY]);
   language = VKeyI18n.normalizeLanguage(local.language);
+  latestVersion = local.latestVersion;
 }
 
 function renderTitle() {
@@ -78,6 +81,14 @@ function renderConnection() {
   else element.textContent = t("disconnected");
 }
 
+// The background stores the latest release tag; show it only while it is
+// newer than the version that is running.
+function renderUpdate() {
+  const newer = VKeyRules.isNewerVersion(latestVersion, api.runtime.getManifest().version);
+  $("#update").hidden = !newer;
+  $("#update").textContent = newer ? t("updateAvailable", latestVersion) : "";
+}
+
 function render() {
   VKeyI18n.apply(document, language);
   renderTitle();
@@ -110,6 +121,7 @@ function render() {
 
   $("#status").textContent = statusMessage || (enabled ? "" : t("paused"));
   renderConnection();
+  renderUpdate();
 }
 
 async function updateNativeStatus() {

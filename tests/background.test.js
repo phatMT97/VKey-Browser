@@ -371,3 +371,57 @@ test("forgetting a site drops only its remembered mode", async () => {
   await background.message({ type: "forget-all-modes" });
   assert.deepEqual({ ...background.data.session.domainModes }, {});
 });
+
+test("the latest release tag is fetched once a day and stored for the pages", async () => {
+  const background = await startBackground({ latestTag: "v0.3.0" });
+  assert.deepEqual(background.fetches, [
+    "https://api.github.com/repos/phatMT97/VKey-Browser/releases/latest"
+  ]);
+  assert.equal(background.data.local.latestVersion, "0.3.0");
+  assert.equal(background.data.local.updateNextCheckAt, background.state.now + 24 * 60 * 60 * 1000);
+
+  // Heartbeats inside the day do not ask again; the first one after it does.
+  await background.tick(23 * 60 * 60 * 1000);
+  assert.equal(background.fetches.length, 1);
+  background.state.latestTag = "v0.4.0";
+  await background.tick(60 * 60 * 1000);
+  assert.equal(background.fetches.length, 2);
+  assert.equal(background.data.local.latestVersion, "0.4.0");
+
+  // A worker that restarts inside the day reads the stored time and stays quiet.
+  const restarted = await startBackground({
+    latestTag: "v0.5.0",
+    local: { latestVersion: "0.3.0", updateNextCheckAt: 1_000_000 + 60_000 }
+  });
+  assert.equal(restarted.fetches.length, 0);
+  assert.equal(restarted.data.local.latestVersion, "0.3.0");
+});
+
+test("a failed update check keeps the last known release and retries later", async () => {
+  const offline = await startBackground({ fetchFails: true, local: { latestVersion: "0.3.0" } });
+  assert.equal(offline.fetches.length, 1);
+  assert.equal(offline.data.local.latestVersion, "0.3.0");
+  assert.equal(offline.data.local.updateNextCheckAt, offline.state.now + 60 * 60 * 1000);
+  await offline.tick(59 * 60 * 1000);
+  assert.equal(offline.fetches.length, 1);
+  offline.state.fetchFails = false;
+  offline.state.latestTag = "v0.4.0";
+  await offline.tick(60 * 1000);
+  assert.equal(offline.data.local.latestVersion, "0.4.0");
+
+  // No release published, or a tag that is not a version: nothing is stored
+  // and GitHub is left alone for a day.
+  for (const latestTag of [undefined, "nightly"]) {
+    const background = await startBackground({ latestTag });
+    assert.equal("latestVersion" in background.data.local, false);
+    assert.equal(background.data.local.updateNextCheckAt, background.state.now + 24 * 60 * 60 * 1000);
+  }
+
+  // A stored time far in the future (the clock was wrong once) is not trusted.
+  const skewed = await startBackground({
+    latestTag: "v0.3.0",
+    local: { updateNextCheckAt: 1_000_000 + 400 * 24 * 60 * 60 * 1000 }
+  });
+  await skewed.tick(24 * 60 * 60 * 1000);
+  assert.equal(skewed.data.local.latestVersion, "0.3.0");
+});

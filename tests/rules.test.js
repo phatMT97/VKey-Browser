@@ -200,3 +200,19 @@ test("badge status reflects hard rules before remembered modes", () => {
   assert.equal(rules.statusForContext(true, "other.test", [], modes), "none");
   assert.equal(rules.statusForContext(true, "", hard, modes), "none");
 });
+
+test("release tags are compared with the running version number by number", () => {
+  assert.equal(rules.versionFromTag("v0.3.0"), "0.3.0");
+  assert.equal(rules.versionFromTag("1.2.3.4"), "1.2.3.4");
+  for (const tag of ["", null, "nightly", "v1.2.3-beta", "1.2.3.4.5", "v1..2", "<b>1</b>"]) {
+    assert.equal(rules.versionFromTag(tag), "", String(tag));
+  }
+  assert.equal(rules.isNewerVersion("0.3.0", "0.2.0"), true);
+  assert.equal(rules.isNewerVersion("v0.10.0", "0.9.9"), true);
+  assert.equal(rules.isNewerVersion("0.2.0.1", "0.2.0"), true);
+  assert.equal(rules.isNewerVersion("0.2", "0.2.0"), false);
+  assert.equal(rules.isNewerVersion("0.2.0", "0.2.0"), false);
+  assert.equal(rules.isNewerVersion("0.1.9", "0.2.0"), false);
+  assert.equal(rules.isNewerVersion("", "0.2.0"), false);
+  assert.equal(rules.isNewerVersion("0.3.0", undefined), false);
+});

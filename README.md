@@ -48,12 +48,18 @@ và vẫn còn ở lần mở sau.
 
 ## Cài trên Chrome, Edge, Cốc Cốc, Brave, Vivaldi hoặc Opera
 
-1. Tải repo bằng **Code → Download ZIP** và giải nén.
+1. Tải `vkey-browser-chrome-<version>.zip` từ trang
+   [Releases](https://github.com/phatMT97/VKey-Browser/releases/latest) và giải nén.
 2. Mở `chrome://extensions`, `edge://extensions`, `coccoc://extensions`,
    `brave://extensions`, `vivaldi://extensions` hoặc `opera://extensions`.
 3. Bật **Developer mode** và chọn **Load unpacked**.
 4. Chọn thư mục vừa giải nén, nơi chứa `manifest.json`.
 5. Ghim VKey Browser lên toolbar.
+
+Extension cài kiểu này không tự cập nhật. Mỗi ngày một lần extension hỏi GitHub
+tag của bản release mới nhất; khi có bản mới hơn bản đang chạy, popup và trang
+options hiện dòng **Có bản mới** dẫn tới trang Releases. Request này không kèm
+dữ liệu nào của người dùng, và extension không tự tải hay cài gì.
 
 Khi cập nhật bằng cách chép đè file, bấm **Reload** trên trang extension: browser
 giữ lại service worker cũ cho đến khi extension được nạp lại.
@@ -161,6 +167,11 @@ the same command on every push and pull request.
 `npm run build:chrome` writes an unpacked copy to `dist/chrome` and
 `dist/vkey-browser-chrome-<version>.zip`. The zip keeps the manifest `key` so
 the extension ID stays the one the native host allows.
+
+To release, bump `version` in `manifest.json` and `package.json`, build, then
+publish a GitHub release tagged `v<version>` with that zip attached. Installed
+copies compare their own version with the latest release tag, so the tag must
+be the manifest version with a leading `v`; pre-releases are ignored.
 
 ### Native messaging protocol 2
 

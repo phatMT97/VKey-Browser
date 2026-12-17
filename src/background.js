@@ -14,6 +14,9 @@ const MODES_KEY = "domainModes";
 const HEARTBEAT_MS = 2000;
 const RECONNECT_MIN_MS = 2000;
 const RECONNECT_MAX_MS = 60000;
+const RELEASES_API = "https://api.github.com/repos/phatMT97/VKey-Browser/releases/latest";
+const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000;
+const UPDATE_RETRY_MS = 60 * 60 * 1000;
 const EMPTY_CONTEXT = Object.freeze({ hostname: "", focused: false, tabId: null });
 const LOCAL_DEFAULTS = {
   enabled: true,
@@ -23,6 +26,7 @@ const LOCAL_DEFAULTS = {
   language: VKeyI18n.DEFAULT_LANGUAGE,
   syncError: "",
   syncBase: null,
+  updateNextCheckAt: 0,
   [MODES_KEY]: {}
 };
 const BADGES = {
@@ -47,6 +51,7 @@ let syncError = "";
 // The rule list this device and storage.sync last agreed on, or null.
 let syncBase = null;
 let language = VKeyI18n.DEFAULT_LANGUAGE;
+let nextUpdateCheckAt = 0;
 let publishSequence = 0;
 let detectedVivaldi = false;
 // Everything that changes state runs through this chain, one step at a time.
@@ -387,6 +392,37 @@ async function handleStorageChange(changes, area) {
   if (dirty) await stateChanged();
 }
 
+// An unpacked or self-hosted install never updates itself, so ask GitHub for
+// the latest release tag about once a day and store it. The popup and the
+// options page compare it with the running version and show a link; nothing
+// is downloaded or installed. The request carries no data of the user's.
+async function checkForUpdate() {
+  await ready;
+  const now = Date.now();
+  if (now < nextUpdateCheckAt) return;
+  // Claimed before the request so the heartbeat cannot start a second one.
+  nextUpdateCheckAt = now + UPDATE_RETRY_MS;
+  const found = {};
+  try {
+    const response = await fetch(RELEASES_API);
+    // Any answer, even "no release yet" or a rate limit, waits a full day;
+    // only a request that never got through is retried sooner.
+    nextUpdateCheckAt = now + UPDATE_CHECK_MS;
+    if (response.ok) {
+      const release = await response.json();
+      const version = VKeyRules.versionFromTag(release && release.tag_name);
+      if (version) found.latestVersion = version;
+    }
+  } catch (_) {
+    // Offline or blocked: the hourly retry set above stands.
+  }
+  try {
+    await api.storage.local.set({ ...found, updateNextCheckAt: nextUpdateCheckAt });
+  } catch (_) {
+    // Not stored: the next worker start simply checks again.
+  }
+}
+
 async function cycleRouteForActiveTab() {
   await ready;
   const context = await getActiveContext();
@@ -410,6 +446,8 @@ async function loadState() {
   syncError = typeof stored.syncError === "string" ? stored.syncError : "";
   syncBase = Array.isArray(stored.syncBase) ? VKeyRules.normalizeRules(stored.syncBase) : null;
   language = VKeyI18n.normalizeLanguage(stored.language);
+  // Capped so a clock that was once set far ahead cannot postpone the check.
+  nextUpdateCheckAt = Math.min(Number(stored.updateNextCheckAt) || 0, Date.now() + UPDATE_CHECK_MS);
   domainModes = VKeyRules.normalizeDomainModes((persistModes ? stored : session)[MODES_KEY]);
 }
 
@@ -476,8 +514,11 @@ ready.then(stateChanged);
 ready.then(() => enqueue(async () => {
   if (await reconcileSync()) await stateChanged();
 })).catch(() => {});
+checkForUpdate();
 setInterval(() => {
   // With no host and the backoff still running there is nothing to send, and
   // skipping the tick lets an idle worker go back to sleep.
   if (port || Date.now() >= nextConnectAt) publishActiveContext();
+  // A browser left open for days still gets its daily check.
+  if (Date.now() >= nextUpdateCheckAt) checkForUpdate();
 }, HEARTBEAT_MS);

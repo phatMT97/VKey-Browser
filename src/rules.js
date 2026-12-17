@@ -244,6 +244,26 @@
     return isValidHostname(hostname) ? hostname : "";
   }
 
+  // A release tag such as "v0.3.0" as the dotted number a manifest carries,
+  // or "" when the tag is something else.
+  function versionFromTag(tag) {
+    const text = String(tag || "").trim().replace(/^v/i, "");
+    return /^\d{1,9}(\.\d{1,9}){0,3}$/.test(text) ? text : "";
+  }
+
+  function isNewerVersion(candidate, current) {
+    const next = versionFromTag(candidate);
+    const base = versionFromTag(current);
+    if (!next || !base) return false;
+    const a = next.split(".").map(Number);
+    const b = base.split(".").map(Number);
+    for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+      const difference = (a[index] || 0) - (b[index] || 0);
+      if (difference) return difference > 0;
+    }
+    return false;
+  }
+
   const api = {
     ROUTES,
     MODES,
@@ -266,7 +286,9 @@
     nextRoute,
     modeFromNativeMessage,
     hostnameFromUrl,
-    parseHostnameInput
+    parseHostnameInput,
+    versionFromTag,
+    isNewerVersion
   };
   root.VKeyRules = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

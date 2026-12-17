@@ -10,6 +10,7 @@ let settings = { enabled: true, persistModes: false, syncRules: false, syncError
 let filter = "";
 let statusMessage = "";
 let shortcut = "";
+let latestVersion = "";
 
 function t(key, ...substitutions) {
   return VKeyI18n.t(language, key, substitutions);
@@ -22,10 +23,12 @@ async function loadState() {
     persistModes: false,
     syncRules: false,
     syncError: "",
-    language: VKeyI18n.DEFAULT_LANGUAGE
+    language: VKeyI18n.DEFAULT_LANGUAGE,
+    latestVersion: ""
   });
   rules = VKeyRules.normalizeRules(stored.rules);
   language = VKeyI18n.normalizeLanguage(stored.language);
+  latestVersion = stored.latestVersion;
   settings = {
     enabled: stored.enabled !== false,
     persistModes: stored.persistModes === true,
@@ -91,6 +94,14 @@ function renderRules() {
   if (!visible.length) root.textContent = t(rules.length ? "noMatches" : "noRules");
 }
 
+// The background stores the latest release tag; show it only while it is
+// newer than the version that is running.
+function renderUpdate() {
+  const newer = VKeyRules.isNewerVersion(latestVersion, api.runtime.getManifest().version);
+  $("#update").hidden = !newer;
+  $("#update").textContent = newer ? t("updateAvailable", latestVersion) : "";
+}
+
 function render() {
   VKeyI18n.apply(document, language);
   document.title = t("optionsTitle");
@@ -102,6 +113,7 @@ function render() {
   $("#sync-error").textContent = settings.syncError ? t("syncError", settings.syncError) : "";
   $("#shortcut").textContent = t("shortcutHint", shortcut || t("shortcutUnset"));
   $("#status").textContent = statusMessage;
+  renderUpdate();
   renderRules();
 }
 
