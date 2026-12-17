@@ -9,6 +9,15 @@ V/E theo website trong phiên browser và cho phép đặt rule hard. Extension 
 trao đổi hostname, route cấu hình và kết quả V/E sau hotkey với native host;
 không gửi URL đầy đủ, path, query, nội dung trang hay phím đã gõ.
 
+<p align="center">
+  <img src="docs/images/popup-remembered.png" width="250" alt="Popup trên website đang tự nhớ V/E theo hotkey">
+  <img src="docs/images/popup-hard-rule.png" width="250" alt="Popup trên www.facebook.com, rule English (hard) kế thừa từ facebook.com">
+  <img src="docs/images/popup-exception.png" width="250" alt="Popup trên một tên miền con được đặt ngoại lệ">
+</p>
+
+<p align="center"><em>Popup ở ba trạng thái: đang tự nhớ V/E, bị khóa English theo rule
+của tên miền cha, và tên miền con được đặt ngoại lệ.</em></p>
+
 ## Các chế độ
 
 - **Tự nhớ V/E theo hotkey** — khi đổi V/E bằng hotkey VKey, extension nhớ kết
@@ -19,8 +28,15 @@ không gửi URL đầy đủ, path, query, nội dung trang hay phím đã gõ.
   ([VKey #92](https://github.com/phatMT97/VKey/issues/92)); cần bật hỗ trợ ứng
   dụng TSF trong VKey.
 
-Trạng thái V/E tự học được lưu bằng `storage.session`, nên tự xóa khi browser
-đóng/restart. Rule hard nằm trong `storage.local` và vẫn còn ở lần mở sau.
+Rule hard áp dụng cho cả tên miền con: rule của `facebook.com` cũng có hiệu lực
+trên `www.facebook.com` và `m.facebook.com`; rule của tên miền dài hơn được ưu
+tiên. Một tên miền con có thể đặt **ngoại lệ** để quay về chế độ tự nhớ dù tên
+miền cha đang bị khóa.
+
+Trạng thái V/E tự học mặc định lưu bằng `storage.session`, nên tự xóa khi browser
+đóng/restart; bật **Giữ trạng thái V/E đã học sau khi restart** trong trang tùy
+chọn để lưu chúng vào `storage.local`. Rule hard luôn nằm trong `storage.local`
+và vẫn còn ở lần mở sau.
 
 ## Yêu cầu
 
@@ -30,14 +46,23 @@ Trạng thái V/E tự học được lưu bằng `storage.session`, nên tự x
 - Chạy VKey ít nhất một lần sau khi đặt các file cạnh nhau để đăng ký native
   messaging host.
 
-## Cài trên Chrome, Edge, Brave, Vivaldi hoặc Opera
+## Cài trên Chrome, Edge, Cốc Cốc, Brave, Vivaldi hoặc Opera
 
 1. Tải repo bằng **Code → Download ZIP** và giải nén.
-2. Mở `chrome://extensions`, `edge://extensions`, `brave://extensions`,
-   `vivaldi://extensions` hoặc `opera://extensions`.
+2. Mở `chrome://extensions`, `edge://extensions`, `coccoc://extensions`,
+   `brave://extensions`, `vivaldi://extensions` hoặc `opera://extensions`.
 3. Bật **Developer mode** và chọn **Load unpacked**.
 4. Chọn thư mục vừa giải nén, nơi chứa `manifest.json`.
 5. Ghim VKey Browser lên toolbar.
+
+Khi cập nhật bằng cách chép đè file, bấm **Reload** trên trang extension: browser
+giữ lại service worker cũ cho đến khi extension được nạp lại.
+
+Cốc Cốc dùng chung đăng ký native messaging của Chrome và cần VKey từ bản 4.4.1
+(bản cũ hơn báo **VKey từ chối context: browser_allowlist**).
+
+Đã kiểm thử với VKeyBrowserHost thật trên Windows 11: Chrome 158, Edge 159,
+Cốc Cốc 156 và Firefox 160. Brave, Vivaldi và Opera chưa được kiểm thử trực tiếp.
 
 ## Cài tạm trên Firefox
 
@@ -60,7 +85,31 @@ chuyển tab, navigation hoặc đổi cửa sổ.
 
 Trong popup, chọn **Luôn gõ English (hard)** hoặc **TSF tương thích (hard)** khi
 muốn cấu hình cố định. Chọn **Tự nhớ V/E theo hotkey** để bỏ rule hard và quay
-lại chế độ tự học trong phiên.
+lại chế độ tự học trong phiên. Popup luôn hiển thị rule đang thực sự có hiệu
+lực, kể cả khi rule đó được kế thừa từ tên miền cha.
+
+Ô **Áp dụng cho** chọn phạm vi của rule: chính hostname đang mở hoặc một tên
+miền cha của nó. Với hostname dạng `www.`, mặc định là cả website
+(`www.facebook.com` → `facebook.com`). Chọn **Tự nhớ V/E theo hotkey** cho một
+tên miền con trong khi tên miền cha có rule hard sẽ tạo ngoại lệ cho riêng tên
+miền con đó. Danh sách tên miền cha dừng ở tên miền đăng ký, được đoán bằng
+heuristic (`.com.vn`, `.co.uk`…) chứ không dùng Public Suffix List.
+
+Nút **Quên V/E của website này** xóa trạng thái đã nhớ của hostname hiện tại.
+
+Badge trên icon cho biết trạng thái của tab đang mở:
+
+| Badge | Ý nghĩa |
+| --- | --- |
+| `EN` | Rule English (hard) |
+| `TSF` | Rule TSF tương thích (hard) |
+| `V` / `E` | Đang nhớ Vietnamese / English cho hostname này |
+| `OFF` | Điều hướng theo website đang tắt |
+| (trống) | Chưa có rule và chưa nhớ gì |
+
+Phím tắt `Alt+Shift+V` xoay vòng rule của website hiện tại (tự nhớ → English →
+TSF). Đổi phím tại `chrome://extensions/shortcuts` hoặc trang tương ứng của
+browser.
 
 Công tắc **Bật điều hướng theo website** được bật mặc định. Tắt công tắc để tạm
 ngừng cả trạng thái theo phiên lẫn rule hard mà không xóa chúng; VKey sẽ trở về
@@ -71,9 +120,29 @@ hotkey để chuyển sang E. Trong phiên hiện tại, chuyển qua lại hai 
 V → E → V. Nếu đặt `facebook.com` là **English (hard)** thì hostname đó luôn ở E và
 không ghi đè trạng thái V/E đã học.
 
+![Trang tùy chọn với danh sách rule, sao lưu và các tùy chọn](docs/images/options.png)
+
+Trang tùy chọn (**Quản lý tất cả tên miền**) cho phép:
+
+- thêm rule bằng tên miền hoặc dán cả URL; tên miền có dấu được đổi sang
+  punycode;
+- tìm tên miền khi danh sách dài, đổi chế độ hoặc xóa từng rule;
+- xuất/nhập rule bằng file JSON (nhập là gộp, rule trùng tên miền bị ghi đè);
+- đồng bộ rule qua tài khoản browser bằng `storage.sync`. Khi bật, rule ở hai
+  phía được gộp. Sau đó thay đổi của một máy (kể cả xóa rule) được áp dụng cho
+  máy còn lại, cả khi máy đó đang tắt lúc thay đổi; nếu hai máy cùng sửa trong
+  lúc mất kết nối thì rule được gộp và máy đang mở thắng khi trùng tên miền.
+  Trạng thái V/E đã học không bao giờ được đồng bộ;
+- giữ trạng thái V/E qua restart, quên toàn bộ trạng thái đã nhớ;
+- đổi ngôn ngữ giao diện (Tiếng Việt / English). Giao diện sáng/tối theo hệ
+  thống.
+
 Popup hiển thị **Đã kết nối VKey** khi native host hoạt động. Nếu thấy **Chưa
 kết nối VKeyBrowserHost**, kiểm tra `VKeyBrowserHost.exe`, thoát/mở lại VKey,
-sau đó restart browser và reload extension. Hướng dẫn chi tiết nằm tại
+sau đó restart browser và reload extension. Khi không tìm thấy native host,
+extension thử lại thưa dần (2 giây tăng tới 60 giây) và thử lại ngay mỗi lần mở
+popup. Dòng **VKey từ chối context** nghĩa là đã kết nối nhưng host không chấp
+nhận dữ liệu, thường do bản VKey cũ hơn extension. Hướng dẫn chi tiết nằm tại
 [VKey browser extension guide](https://github.com/phatMT97/VKey/blob/Main/docs/BROWSER_EXTENSION.md).
 
 ## Development
@@ -86,7 +155,12 @@ sau đó restart browser và reload extension. Hướng dẫn chi tiết nằm t
 Chromium development ID: `ccmggbcabaknpjielbiioolpfnpfgkbi`.
 Firefox ID: `browser@vkey.phatmt97.github.io`.
 
-Run tests with `npm test` (no dependencies are installed).
+Run tests with `npm test` (no dependencies are installed); GitHub Actions runs
+the same command on every push and pull request.
+
+`npm run build:chrome` writes an unpacked copy to `dist/chrome` and
+`dist/vkey-browser-chrome-<version>.zip`. The zip keeps the manifest `key` so
+the extension ID stays the one the native host allows.
 
 ### Native messaging protocol 2
 
@@ -99,7 +173,16 @@ Context extension gửi cho host có thêm `mode`, tách khỏi `route` hard:
 - `route`: `default`, `english` hoặc `tsf`; lấy từ rule hard trong
   `storage.local`.
 - `mode`: `default`, `vietnamese` hoặc `english`; lấy từ trạng thái hostname
-  trong `storage.session`.
+  đã nhớ.
+- `hostname`: rỗng khi `focused` là `false` (browser mất focus, điều hướng đang
+  tắt, trang nội bộ, hoặc hostname mà host không nhận như IPv6 và tên có `_`).
+- `browser`: tên file exe để host so với tiến trình foreground. Brave, Vivaldi
+  và Cốc Cốc dùng user agent của Chrome nên được nhận diện qua
+  `userAgentData.brands`, trường `vivExtData` của tab và namespace
+  `chrome.coccoc` (Cốc Cốc gửi `browser.exe`).
+
+Extension gửi lại context mỗi 2 giây: host coi context quá 5 giây là hết hạn và
+chỉ trả sự kiện hotkey khi nhận được một message.
 
 Sau khi hotkey V/E được chấp nhận, host gửi event về đúng kết nối browser:
 
@@ -118,3 +201,6 @@ Extension không thể đọc text đang gõ trong address bar/omnibox thông th
 Vì vậy rule chỉ có hiệu lực sau navigation hoặc khi tab đã có hostname; không
 thể phát hiện `google.com` khi người dùng còn đang gõ trước navigation
 ([VKey #100](https://github.com/phatMT97/VKey/issues/100)).
+
+Trang có hostname là địa chỉ IPv6 hoặc chứa `_` được coi như trang nội bộ: không
+đặt được rule và VKey hoạt động bình thường trên đó.
