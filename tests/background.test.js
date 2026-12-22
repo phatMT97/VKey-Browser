@@ -425,3 +425,142 @@ test("a failed update check keeps the last known release and retries later", asy
   await skewed.tick(24 * 60 * 60 * 1000);
   assert.equal(skewed.data.local.latestVersion, "0.3.0");
 });
+
+test("the shortcut does nothing while routing is paused", async () => {
+  const background = await startBackground({ local: { enabled: false } });
+  background.events.onCommand.emit("cycle-route");
+  await background.flushTasks();
+  assert.deepEqual([...background.data.local.rules], []);
+});
+
+test("modes learned in incognito never reach local storage or normal tabs", async () => {
+  const background = await startBackground({
+    incognito: true,
+    local: { persistModes: true, domainModes: { "voz.vn": "english" } }
+  });
+  await background.reply({ ok: true });
+  await background.tick();
+  await background.reply(modeChanged("example.com", "vietnamese"));
+
+  assert.deepEqual({ ...background.data.local.domainModes }, { "voz.vn": "english" });
+  assert.deepEqual({ ...background.data.session.privateModes }, { "example.com": "vietnamese" });
+  assert.equal(background.posted.at(-1).mode, "vietnamese");
+  assert.equal(background.lastBadgeText().text, "V");
+
+  // Normal modes still apply in incognito; private ones do not leak out.
+  background.state.url = "https://voz.vn/";
+  await background.tick();
+  assert.equal(background.posted.at(-1).mode, "english");
+  background.state.url = "https://example.com/";
+  background.state.incognito = false;
+  await background.tick();
+  assert.equal(background.posted.at(-1).mode, "default");
+});
+
+test("a hotkey is attributed to the tab it was pressed in, not the next one", async () => {
+  // Same website, incognito first: the switch is published before the answer
+  // that carries the hotkey arrives.
+  const leaving = await startBackground({ incognito: true, local: { persistModes: true } });
+  await leaving.reply({ ok: true });
+  leaving.state.incognito = false;
+  await leaving.tick();
+  await leaving.reply(modeChanged("example.com", "english"));
+  assert.equal(leaving.data.local.domainModes, undefined);
+  assert.deepEqual({ ...leaving.data.session.privateModes }, { "example.com": "english" });
+
+  const entering = await startBackground();
+  await entering.reply({ ok: true });
+  entering.state.incognito = true;
+  await entering.tick();
+  await entering.reply(modeChanged("example.com", "english"));
+  assert.deepEqual({ ...entering.data.session.domainModes }, { "example.com": "english" });
+  assert.equal(entering.data.session.privateModes, undefined);
+});
+
+test("private modes go away with the last incognito window or when forgotten", async () => {
+  const seed = { incognito: true, session: { privateModes: { "example.com": "english" } } };
+  const background = await startBackground(seed);
+  assert.equal(background.posted.at(-1).mode, "english");
+  background.events.onWindowRemoved.emit(2);
+  await background.flushTasks();
+  assert.deepEqual({ ...background.data.session.privateModes }, { "example.com": "english" });
+  background.state.openWindows = [{ id: 3, incognito: false }];
+  background.events.onWindowRemoved.emit(1);
+  await background.flushTasks();
+  assert.deepEqual({ ...background.data.session.privateModes }, {});
+
+  const forgotten = await startBackground(seed);
+  await forgotten.message({ type: "forget-mode", hostname: "example.com" });
+  assert.deepEqual({ ...forgotten.data.session.privateModes }, {});
+  assert.equal(forgotten.posted.at(-1).mode, "default");
+});
+
+test("websites with nothing remembered use the chosen default mode", async () => {
+  const background = await startBackground({
+    local: { rules: [{ hostname: "hard.test", route: "english" }] },
+    session: { domainModes: { "voz.vn": "vietnamese" } }
+  });
+  assert.equal(background.posted.at(-1).mode, "default");
+  await background.storage.local.set({ defaultMode: "english" });
+  await background.flushTasks();
+  assert.equal(background.posted.at(-1).mode, "english");
+  // It is a fallback, not something learned: no badge, nothing stored.
+  assert.equal(background.lastBadgeText().text, "");
+  assert.deepEqual({ ...background.data.session.domainModes }, { "voz.vn": "vietnamese" });
+
+  background.state.url = "https://voz.vn/";
+  await background.tick();
+  assert.equal(background.posted.at(-1).mode, "vietnamese");
+  background.state.url = "https://hard.test/";
+  await background.tick();
+  assert.equal(background.posted.at(-1).mode, "default");
+});
+
+test("a mode can be set without the hotkey", async () => {
+  const background = await startBackground();
+  const set = async (extra) => ({ ...(await background.message({
+    type: "set-mode", hostname: "example.com", mode: "vietnamese", ...extra })) });
+  assert.deepEqual(await set(), { ok: true });
+  assert.deepEqual({ ...background.data.session.domainModes }, { "example.com": "vietnamese" });
+  assert.equal(background.posted.at(-1).mode, "vietnamese");
+
+  assert.equal((await set({ mode: "default" })).ok, false);
+  assert.equal((await set({ hostname: "bad_host" })).ok, false);
+  assert.deepEqual({ ...background.data.session.domainModes }, { "example.com": "vietnamese" });
+
+  await set({ mode: "english", incognito: true });
+  assert.deepEqual({ ...background.data.session.privateModes }, { "example.com": "english" });
+  assert.deepEqual({ ...background.data.session.domainModes }, { "example.com": "vietnamese" });
+});
+
+test("a mode that contradicts the last hotkey is sent on a new connection", async () => {
+  const background = await startBackground();
+  const first = background.port;
+  await background.reply(modeChanged("example.com", "english"));
+  await background.tick();
+  // Following the hotkey needs no new connection.
+  assert.equal(background.state.connectAttempts, 1);
+
+  await background.message({ type: "set-mode", hostname: "example.com", mode: "vietnamese" });
+  assert.equal(first.disconnected, true);
+  assert.equal(background.state.connectAttempts, 2);
+  assert.equal(background.posted.at(-1).mode, "vietnamese");
+  await background.tick();
+  assert.equal(background.state.connectAttempts, 2);
+});
+
+test("an event pushed between replies belongs to the last answered context", async () => {
+  const background = await startBackground({ incognito: true });
+  await background.reply({ ok: true });
+  // The switch to a normal window is sent but not answered yet.
+  background.state.incognito = false;
+  await background.tick();
+  await background.native({ ...modeChanged("example.com", "english"), push: true });
+  assert.deepEqual({ ...background.data.session.privateModes }, { "example.com": "english" });
+  assert.equal(background.data.session.domainModes, undefined);
+
+  // The push did not use up a reply: the next one still pairs correctly.
+  await background.reply({ ok: true });
+  await background.native({ ...modeChanged("example.com", "vietnamese"), push: true });
+  assert.deepEqual({ ...background.data.session.domainModes }, { "example.com": "vietnamese" });
+});

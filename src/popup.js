@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const api = globalThis.browser || globalThis.chrome;
 const MODES_KEY = "domainModes";
+const PRIVATE_MODES_KEY = "privateModes";
 const $ = (selector) => document.querySelector(selector);
 
 let hostname = "";
+let incognito = false;
 let language = VKeyI18n.DEFAULT_LANGUAGE;
 let enabled = true;
 let rules = VKeyRules.normalizeRules([]);
+let defaultMode = "default";
 let modes = VKeyRules.normalizeDomainModes({});
 let selectedScope = "";
+// The scope the user picked, or "" to follow the rule that governs the page.
+let pickedScope = "";
 let statusMessage = "";
 let nativeStatus = { status: "connecting", error: "" };
 let latestVersion = "";
@@ -22,16 +27,19 @@ async function loadState() {
     enabled: true,
     rules: [],
     persistModes: false,
+    defaultMode: "default",
     language: VKeyI18n.DEFAULT_LANGUAGE,
     latestVersion: "",
     [MODES_KEY]: {}
   });
-  const modesSource = local.persistModes === true
-    ? local
-    : await api.storage.session.get({ [MODES_KEY]: {} });
+  const session = await api.storage.session.get({ [MODES_KEY]: {}, [PRIVATE_MODES_KEY]: {} });
+  const learned = (local.persistModes === true ? local : session)[MODES_KEY];
   enabled = local.enabled !== false;
   rules = VKeyRules.normalizeRules(local.rules);
-  modes = VKeyRules.normalizeDomainModes(modesSource[MODES_KEY]);
+  modes = VKeyRules.normalizeDomainModes(
+    incognito ? { ...learned, ...session[PRIVATE_MODES_KEY] } : learned
+  );
+  defaultMode = VKeyRules.normalizeMode(local.defaultMode);
   language = VKeyI18n.normalizeLanguage(local.language);
   latestVersion = local.latestVersion;
 }
@@ -55,7 +63,7 @@ function renderScope() {
   const candidates = VKeyRules.scopeCandidates(hostname);
   const preferred = VKeyRules.defaultScope(hostname, rules);
   if (preferred && !candidates.includes(preferred)) candidates.push(preferred);
-  if (!candidates.includes(selectedScope)) selectedScope = preferred;
+  selectedScope = candidates.includes(pickedScope) ? pickedScope : preferred;
   const select = $("#scope");
   select.replaceChildren(...candidates.map((candidate) => {
     const option = document.createElement("option");
@@ -98,24 +106,35 @@ function render() {
   // from a parent domain, not just a rule stored under this exact hostname.
   const rule = hostname ? VKeyRules.matchRule(hostname, rules) : null;
   const route = rule ? rule.route : "default";
+  renderScope();
+  // The choices describe the selected scope. Showing the page's own route
+  // there would leave it already checked, and picking it would do nothing.
+  const scopeRoute = VKeyRules.routeForHostname(selectedScope, rules);
   for (const input of document.querySelectorAll('input[name="route"]')) {
-    input.checked = input.value === route;
+    input.checked = input.value === scopeRoute;
   }
   $("#routes").disabled = !enabled || !hostname;
-  renderScope();
 
   let inherited = "";
   if (rule && rule.route === "default") inherited = t("exceptionAt", rule.hostname);
-  else if (rule && rule.hostname !== hostname) inherited = t("inheritedFrom", rule.hostname);
+  else if (rule && (rule.hostname !== hostname || rule.hostname !== selectedScope)) {
+    inherited = t("inheritedFrom", rule.hostname);
+  }
   $("#inherited").textContent = inherited;
 
   const remembered = hostname ? VKeyRules.modeForHostname(hostname, modes) : "default";
   let rememberedText = "";
   if (!hostname) rememberedText = "";
   else if (route === "english") rememberedText = t("hardEnglishWins");
-  else if (remembered === "vietnamese") rememberedText = t("rememberedVietnamese");
-  else if (remembered === "english") rememberedText = t("rememberedEnglish");
+  else if (remembered !== "default") rememberedText = ""; // The V/E choice shows it.
+  else if (defaultMode === "vietnamese") rememberedText = t("rememberedDefault", t("modeVietnamese"));
+  else if (defaultMode === "english") rememberedText = t("rememberedDefault", t("modeEnglish"));
   else rememberedText = t("rememberedNone");
+  for (const input of document.querySelectorAll('input[name="mode"]')) {
+    input.checked = input.value === remembered;
+  }
+  $("#modes").hidden = !hostname || route === "english";
+  $("#modes").disabled = !enabled;
   $("#remembered").textContent = rememberedText;
   $("#forget").hidden = remembered === "default";
 
@@ -153,11 +172,14 @@ $("#enabled").addEventListener("change", (event) => run(async () => {
 }));
 
 $("#scope").addEventListener("change", (event) => {
-  selectedScope = event.target.value;
+  pickedScope = event.target.value;
+  statusMessage = "";
+  render();
 });
 
 $("#routes").addEventListener("change", (event) => run(async () => {
   const route = event.target.value;
+  pickedScope = selectedScope;
   // Start from what is stored now, not what this popup loaded when it opened.
   const stored = await api.storage.local.get({ rules: [] });
   rules = VKeyRules.applyRoute(stored.rules, hostname, selectedScope, route);
@@ -169,10 +191,19 @@ $("#routes").addEventListener("change", (event) => run(async () => {
   } else statusMessage = t("ruleRemoved");
 }));
 
-$("#forget").addEventListener("click", () => run(async () => {
-  const response = await api.runtime.sendMessage({ type: "forget-mode", hostname });
+async function askBackground(message) {
+  const response = await api.runtime.sendMessage(message);
   if (!response || response.ok !== true) throw new Error(response && response.error || "no response");
   await loadState();
+}
+
+$("#modes").addEventListener("change", (event) => run(async () => {
+  await askBackground({ type: "set-mode", hostname, mode: event.target.value, incognito });
+  statusMessage = "";
+}));
+
+$("#forget").addEventListener("click", () => run(async () => {
+  await askBackground({ type: "forget-mode", hostname });
   statusMessage = t("forgotSite");
 }));
 
@@ -186,6 +217,7 @@ async function init() {
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   const candidate = VKeyRules.hostnameFromUrl(tab && tab.url);
   hostname = VKeyRules.isValidHostname(candidate) ? candidate : "";
+  incognito = Boolean(tab && tab.incognito);
   await loadState();
   render();
   await updateNativeStatus();

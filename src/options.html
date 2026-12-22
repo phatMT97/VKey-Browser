@@ -34,6 +34,14 @@
            data-i18n-placeholder="searchPlaceholder" data-i18n-aria-label="searchPlaceholder" hidden>
     <div id="rules" class="rule-list"></div>
 
+    <h2 data-i18n="sectionLearned"></h2>
+    <input id="learned-search" type="search" autocomplete="off" spellcheck="false"
+           data-i18n-placeholder="searchPlaceholder" data-i18n-aria-label="searchPlaceholder" hidden>
+    <div id="learned" class="rule-list"></div>
+    <div class="button-row">
+      <button id="forget-all" type="button" class="secondary" data-i18n="forgetAll" hidden></button>
+    </div>
+
     <h2 data-i18n="sectionBackup"></h2>
     <div class="button-row">
       <button id="export" type="button" class="secondary" data-i18n="exportRules"></button>
@@ -42,6 +50,14 @@
     </div>
 
     <h2 data-i18n="sectionSettings"></h2>
+    <label class="field">
+      <span data-i18n="defaultModeLabel"></span>
+      <select id="default-mode">
+        <option value="default" data-i18n="defaultModeKeep"></option>
+        <option value="vietnamese" data-i18n="modeVietnamese"></option>
+        <option value="english" data-i18n="modeEnglish"></option>
+      </select>
+    </label>
     <label class="toggle-row">
       <span>
         <strong data-i18n="persistTitle"></strong>
@@ -64,9 +80,6 @@
         <option value="en">English</option>
       </select>
     </label>
-    <div class="button-row">
-      <button id="forget-all" type="button" class="secondary" data-i18n="forgetAll"></button>
-    </div>
     <p id="shortcut" class="note"></p>
     <aside data-i18n="asideNote"></aside>
   </main>

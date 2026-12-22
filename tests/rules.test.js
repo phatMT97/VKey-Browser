@@ -148,6 +148,14 @@ test("scope candidates stop at the registrable domain", () => {
   assert.deepEqual(rules.scopeCandidates("[::1]"), []);
 });
 
+test("open .vn second-level domains are never offered as a scope", () => {
+  assert.deepEqual(rules.scopeCandidates("www.foo.id.vn"), ["www.foo.id.vn", "foo.id.vn"]);
+  assert.deepEqual(rules.scopeCandidates("app.foo.io.vn"), ["app.foo.io.vn", "foo.io.vn"]);
+  assert.deepEqual(rules.scopeCandidates("foo.ai.vn"), ["foo.ai.vn"]);
+  // Elsewhere these are ordinary registrable names.
+  assert.deepEqual(rules.scopeCandidates("www.id.me"), ["www.id.me", "id.me"]);
+});
+
 test("the default scope follows the governing rule, or the whole site for www", () => {
   assert.equal(rules.defaultScope("www.facebook.com", []), "facebook.com");
   assert.equal(rules.defaultScope("chat.example.com", []), "chat.example.com");

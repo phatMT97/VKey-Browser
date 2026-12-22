@@ -41,6 +41,8 @@ async function startBackground(options = {}) {
   const state = {
     url: options.url || "https://example.com/editor",
     focused: options.focused !== false,
+    incognito: options.incognito === true,
+    openWindows: [{ id: 1, incognito: options.incognito === true }],
     now: 1_000_000,
     connectAttempts: 0,
     connectFails: options.connectFails === true,
@@ -62,6 +64,7 @@ async function startBackground(options = {}) {
     onUpdated: eventTarget(),
     onRemoved: eventTarget(),
     onFocusChanged: eventTarget(),
+    onWindowRemoved: eventTarget(),
     onCommand: eventTarget()
   };
 
@@ -94,7 +97,7 @@ async function startBackground(options = {}) {
     };
   };
 
-  const activeTab = () => ({ id: 7, active: true, url: state.url, ...options.tabExtra });
+  const activeTab = () => ({ id: 7, active: true, url: state.url, incognito: state.incognito, ...options.tabExtra });
   const api = {
     runtime: {
       connectNative() {
@@ -102,7 +105,10 @@ async function startBackground(options = {}) {
         const port = {
           onMessage: eventTarget(),
           onDisconnect: eventTarget(),
-          postMessage(message) { posted.push(message); }
+          disconnected: false,
+          disconnect() { port.disconnected = true; },
+          unanswered: 0,
+          postMessage(message) { posted.push(message); port.unanswered += 1; }
         };
         ports.push(port);
         if (state.connectFails) {
@@ -125,6 +131,8 @@ async function startBackground(options = {}) {
     },
     windows: {
       async getLastFocused() { return { id: 1, focused: state.focused }; },
+      async getAll() { return state.openWindows; },
+      onRemoved: events.onWindowRemoved,
       onFocusChanged: events.onFocusChanged
     },
     tabs: {
@@ -197,6 +205,15 @@ async function startBackground(options = {}) {
     // Delivers a message from the native host on the current connection.
     async native(message) {
       ports.at(-1).onMessage.emit(message);
+      await flushTasks();
+    },
+    // Answers like the real host: one reply per message, in order, with the
+    // hotkey event in the reply to the newest one.
+    async reply(message) {
+      const port = ports.at(-1);
+      for (; port.unanswered > 1; port.unanswered -= 1) port.onMessage.emit({ ok: true });
+      port.unanswered = 0;
+      port.onMessage.emit(message);
       await flushTasks();
     },
     // Advances the fake clock and fires the heartbeat interval once.

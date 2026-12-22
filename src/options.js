@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const api = globalThis.browser || globalThis.chrome;
 const MAX_IMPORT_BYTES = 1024 * 1024;
+const MODES_KEY = "domainModes";
 const SEARCH_THRESHOLD = 6;
 const $ = (selector) => document.querySelector(selector);
 
 let rules = VKeyRules.normalizeRules([]);
 let language = VKeyI18n.DEFAULT_LANGUAGE;
-let settings = { enabled: true, persistModes: false, syncRules: false, syncError: "" };
+let settings = {
+  enabled: true, persistModes: false, defaultMode: "default", syncRules: false, syncError: ""
+};
+let modes = VKeyRules.normalizeDomainModes({});
 let filter = "";
+let learnedFilter = "";
 let statusMessage = "";
 let shortcut = "";
 let latestVersion = "";
@@ -21,17 +26,24 @@ async function loadState() {
     enabled: true,
     rules: [],
     persistModes: false,
+    defaultMode: "default",
     syncRules: false,
     syncError: "",
     language: VKeyI18n.DEFAULT_LANGUAGE,
-    latestVersion: ""
+    latestVersion: "",
+    [MODES_KEY]: {}
   });
+  const learned = stored.persistModes === true
+    ? stored
+    : await api.storage.session.get({ [MODES_KEY]: {} });
+  modes = VKeyRules.normalizeDomainModes(learned[MODES_KEY]);
   rules = VKeyRules.normalizeRules(stored.rules);
   language = VKeyI18n.normalizeLanguage(stored.language);
   latestVersion = stored.latestVersion;
   settings = {
     enabled: stored.enabled !== false,
     persistModes: stored.persistModes === true,
+    defaultMode: VKeyRules.normalizeMode(stored.defaultMode),
     syncRules: stored.syncRules === true,
     syncError: typeof stored.syncError === "string" ? stored.syncError : ""
   };
@@ -94,6 +106,54 @@ function renderRules() {
   if (!visible.length) root.textContent = t(rules.length ? "noMatches" : "noRules");
 }
 
+// The background owns the remembered modes; ask it instead of writing them here.
+async function askBackground(message) {
+  const response = await api.runtime.sendMessage(message);
+  if (!response || response.ok !== true) throw new Error(response && response.error || "no response");
+  await loadState();
+}
+
+function learnedRow(hostname) {
+  const row = document.createElement("div");
+  row.className = "rule";
+  const text = document.createElement("span");
+  text.textContent = hostname;
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", t("modeFor", hostname));
+  for (const [value, label] of [["vietnamese", t("modeVietnamese")], ["english", t("modeEnglish")]]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    option.selected = modes[hostname] === value;
+    select.append(option);
+  }
+  select.addEventListener("change", () => run(async () => {
+    await askBackground({ type: "set-mode", hostname, mode: select.value });
+    statusMessage = t("updated", hostname);
+  }));
+  const forget = document.createElement("button");
+  forget.type = "button";
+  forget.textContent = t("forget");
+  forget.setAttribute("aria-label", t("forgetFor", hostname));
+  forget.addEventListener("click", () => run(async () => {
+    await askBackground({ type: "forget-mode", hostname });
+    statusMessage = t("forgotten", hostname);
+  }));
+  row.append(text, select, forget);
+  return row;
+}
+
+function renderLearned() {
+  const root = $("#learned");
+  const hostnames = Object.keys(modes).sort();
+  const needle = learnedFilter.trim().toLowerCase();
+  const visible = hostnames.filter((hostname) => hostname.includes(needle));
+  $("#learned-search").hidden = hostnames.length < SEARCH_THRESHOLD && !needle;
+  $("#forget-all").hidden = !hostnames.length;
+  root.replaceChildren(...visible.map(learnedRow));
+  if (!visible.length) root.textContent = hostnames.length ? t("noMatches") : t("noLearned");
+}
+
 // The background stores the latest release tag; show it only while it is
 // newer than the version that is running.
 function renderUpdate() {
@@ -107,6 +167,7 @@ function render() {
   document.title = t("optionsTitle");
   $("#enabled").checked = settings.enabled;
   $("#persist-modes").checked = settings.persistModes;
+  $("#default-mode").value = settings.defaultMode;
   $("#sync-rules").checked = settings.syncRules;
   $("#language").value = language;
   $("#sync-error").hidden = !settings.syncError;
@@ -115,6 +176,7 @@ function render() {
   $("#status").textContent = statusMessage;
   renderUpdate();
   renderRules();
+  renderLearned();
 }
 
 async function run(task) {
@@ -156,6 +218,17 @@ $("#search").addEventListener("input", (event) => {
   renderRules();
 });
 
+$("#learned-search").addEventListener("input", (event) => {
+  learnedFilter = event.target.value;
+  renderLearned();
+});
+
+$("#default-mode").addEventListener("change", (event) => run(async () => {
+  settings.defaultMode = VKeyRules.normalizeMode(event.target.value);
+  await api.storage.local.set({ defaultMode: settings.defaultMode });
+  statusMessage = "";
+}));
+
 bindSetting("#persist-modes", "persistModes");
 bindSetting("#sync-rules", "syncRules");
 
@@ -172,8 +245,7 @@ $("#language").addEventListener("change", (event) => run(async () => {
 }));
 
 $("#forget-all").addEventListener("click", () => run(async () => {
-  const response = await api.runtime.sendMessage({ type: "forget-all-modes" });
-  if (!response || response.ok !== true) throw new Error(response && response.error || "no response");
+  await askBackground({ type: "forget-all-modes" });
   statusMessage = t("forgotAll");
 }));
 
@@ -219,7 +291,7 @@ $("#import-file").addEventListener("change", (event) => run(async () => {
 }));
 
 api.storage.onChanged.addListener((_changes, area) => {
-  if (area === "local") loadState().then(render, () => {});
+  if (area === "local" || area === "session") loadState().then(render, () => {});
 });
 
 async function init() {

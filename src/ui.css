@@ -110,7 +110,8 @@ label,
   padding: 10px 12px;
 }
 
-#routes label {
+#routes label,
+#modes label {
   display: flex;
   min-height: 44px;
   align-items: center;
@@ -119,20 +120,54 @@ label,
   transition: border-color 180ms ease, background 180ms ease;
 }
 
-#routes label:hover {
+#routes label:hover,
+#modes label:hover {
   border-color: var(--brand-coral);
   background: var(--surface-strong);
 }
 
-#routes label:has(input:checked) {
+#routes label:has(input:checked),
+#modes label:has(input:checked) {
   border-color: var(--brand-coral);
   background: var(--accent-soft);
   box-shadow: inset 3px 0 0 var(--brand-coral);
 }
 
-#routes:disabled label {
+#routes:disabled label,
+#modes:disabled label {
   cursor: default;
   opacity: 0.6;
+}
+
+/* Chrome scrolls a popup taller than 600px. */
+.popup label {
+  padding-block: 6px;
+}
+
+.popup #routes label,
+.popup #modes label {
+  min-height: 38px;
+}
+
+.popup .field select {
+  min-height: 36px;
+  padding-block: 5px;
+}
+
+.popup #status:empty {
+  display: none;
+}
+
+#modes {
+  grid-template-columns: 1fr 1fr;
+  margin-top: 14px;
+}
+
+#modes legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .toggle-row,
@@ -298,7 +333,8 @@ button.secondary:hover {
   color: var(--text);
 }
 
-#search {
+#search,
+#learned-search {
   width: 100%;
   margin-top: 12px;
 }

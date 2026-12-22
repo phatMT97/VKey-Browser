@@ -21,7 +21,8 @@ của tên miền cha, và tên miền con được đặt ngoại lệ.</em></p
 ## Các chế độ
 
 - **Tự nhớ V/E theo hotkey** — khi đổi V/E bằng hotkey VKey, extension nhớ kết
-  quả cho hostname và tự khôi phục khi quay lại trong cùng phiên browser.
+  quả cho hostname và tự khôi phục khi quay lại trong cùng phiên browser. Có thể
+  chọn thẳng V hoặc E trong popup mà không cần hotkey.
 - **English (hard)** — luôn bỏ xử lý tiếng Việt và không cho hotkey thay đổi
   trạng thái đã nhớ của tên miền này.
 - **TSF tương thích (hard)** — luôn dùng TSF trên editor/forum bị dính chữ sau emoji
@@ -37,6 +38,10 @@ Trạng thái V/E tự học mặc định lưu bằng `storage.session`, nên t
 đóng/restart; bật **Giữ trạng thái V/E đã học sau khi restart** trong trang tùy
 chọn để lưu chúng vào `storage.local`. Rule hard luôn nằm trong `storage.local`
 và vẫn còn ở lần mở sau.
+
+Nếu extension được phép chạy trong cửa sổ ẩn danh, trạng thái V/E học ở đó chỉ
+nằm trong bộ nhớ, không áp dụng cho cửa sổ thường và bị quên khi đóng cửa sổ ẩn
+danh cuối cùng, kể cả khi tùy chọn trên đang bật.
 
 ## Yêu cầu
 
@@ -95,13 +100,14 @@ lại chế độ tự học trong phiên. Popup luôn hiển thị rule đang t
 lực, kể cả khi rule đó được kế thừa từ tên miền cha.
 
 Ô **Áp dụng cho** chọn phạm vi của rule: chính hostname đang mở hoặc một tên
-miền cha của nó. Với hostname dạng `www.`, mặc định là cả website
+miền cha của nó; các ô chế độ hiển thị rule của phạm vi đang chọn. Với hostname dạng `www.`, mặc định là cả website
 (`www.facebook.com` → `facebook.com`). Chọn **Tự nhớ V/E theo hotkey** cho một
 tên miền con trong khi tên miền cha có rule hard sẽ tạo ngoại lệ cho riêng tên
 miền con đó. Danh sách tên miền cha dừng ở tên miền đăng ký, được đoán bằng
-heuristic (`.com.vn`, `.co.uk`…) chứ không dùng Public Suffix List.
+heuristic (`.com.vn`, `.id.vn`, `.co.uk`…) chứ không dùng Public Suffix List.
 
-Nút **Quên V/E của website này** xóa trạng thái đã nhớ của hostname hiện tại.
+Mục **V/E của website này** cho biết V/E đang nhớ và đổi được ngay tại chỗ. Nút
+**Quên V/E của website này** xóa trạng thái đã nhớ của hostname hiện tại.
 
 Badge trên icon cho biết trạng thái của tab đang mở:
 
@@ -114,7 +120,7 @@ Badge trên icon cho biết trạng thái của tab đang mở:
 | (trống) | Chưa có rule và chưa nhớ gì |
 
 Phím tắt `Alt+Shift+V` xoay vòng rule của website hiện tại (tự nhớ → English →
-TSF). Đổi phím tại `chrome://extensions/shortcuts` hoặc trang tương ứng của
+TSF), không có tác dụng khi điều hướng đang tắt. Đổi phím tại `chrome://extensions/shortcuts` hoặc trang tương ứng của
 browser.
 
 Công tắc **Bật điều hướng theo website** được bật mặc định. Tắt công tắc để tạm
@@ -139,7 +145,11 @@ Trang tùy chọn (**Quản lý tất cả tên miền**) cho phép:
   máy còn lại, cả khi máy đó đang tắt lúc thay đổi; nếu hai máy cùng sửa trong
   lúc mất kết nối thì rule được gộp và máy đang mở thắng khi trùng tên miền.
   Trạng thái V/E đã học không bao giờ được đồng bộ;
-- giữ trạng thái V/E qua restart, quên toàn bộ trạng thái đã nhớ;
+- xem danh sách website đã nhớ V/E, đổi hoặc quên từng website hay tất cả;
+- chọn V/E cho **website chưa nhớ V/E**: giữ trạng thái hiện tại (mặc định),
+  Vietnamese hoặc English. Đây chỉ là giá trị dùng tạm, không được tính là đã
+  nhớ nên badge vẫn trống;
+- giữ trạng thái V/E qua restart;
 - đổi ngôn ngữ giao diện (Tiếng Việt / English). Giao diện sáng/tối theo hệ
   thống.
 
@@ -184,7 +194,7 @@ Context extension gửi cho host có thêm `mode`, tách khỏi `route` hard:
 - `route`: `default`, `english` hoặc `tsf`; lấy từ rule hard trong
   `storage.local`.
 - `mode`: `default`, `vietnamese` hoặc `english`; lấy từ trạng thái hostname
-  đã nhớ.
+  đã nhớ, hoặc từ tùy chọn cho website chưa nhớ V/E.
 - `hostname`: rỗng khi `focused` là `false` (browser mất focus, điều hướng đang
   tắt, trang nội bộ, hoặc hostname mà host không nhận như IPv6 và tên có `_`).
 - `browser`: tên file exe để host so với tiến trình foreground. Brave, Vivaldi
@@ -192,14 +202,22 @@ Context extension gửi cho host có thêm `mode`, tách khỏi `route` hard:
   `userAgentData.brands`, trường `vivExtData` của tab và namespace
   `chrome.coccoc` (Cốc Cốc gửi `browser.exe`).
 
-Extension gửi lại context mỗi 2 giây: host coi context quá 5 giây là hết hạn và
-chỉ trả sự kiện hotkey khi nhận được một message.
+Extension gửi lại context mỗi 2 giây: host coi context quá 5 giây là hết hạn, và
+host cũ chỉ trả sự kiện hotkey khi nhận được một message.
 
 Sau khi hotkey V/E được chấp nhận, host gửi event về đúng kết nối browser:
 
 ```json
 {"protocol":2,"event":"mode-changed","hostname":"example.com","mode":"english"}
 ```
+
+Host mới tự gửi event này trong khoảng 50 ms, kèm `"push":true` để phân biệt với
+câu trả lời cho một context. Với host cũ, event đi cùng câu trả lời kế tiếp nên
+badge và popup có thể trễ tới 2 giây.
+
+Host bỏ qua `mode` khác với lần hotkey cuối trên cùng hostname vì coi đó là
+context gửi trước khi extension biết về hotkey. Khi sự khác nhau là chủ ý (chọn
+V/E trong popup, quên trạng thái…), extension mở kết nối mới để host áp dụng.
 
 Host phải gắn event với hostname đang focus tại thời điểm hotkey được nhận để
 việc đổi tab ngay sau đó không ghi nhầm website. Extension chỉ ghi event khi

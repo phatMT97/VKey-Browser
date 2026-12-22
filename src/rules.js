@@ -15,6 +15,8 @@
     "ac", "biz", "co", "com", "edu", "go", "gob", "gov", "health", "info",
     "int", "mil", "name", "ne", "net", "nom", "or", "org", "pro"
   ]);
+  // Open to anyone under .vn, but ordinary names under other country TLDs.
+  const VN_SECOND_LEVEL_LABELS = new Set(["ai", "id", "io"]);
   // Values produced by the normalizers below are remembered so hot paths
   // (one lookup per heartbeat) do not normalize them again.
   const normalizedRuleLists = new WeakSet();
@@ -121,6 +123,10 @@
     return enabled ? routeForHostname(hostname, rules) : "default";
   }
 
+  function normalizeMode(value) {
+    return MODES.includes(value) ? value : "default";
+  }
+
   function modeForHostname(hostname, domainModes) {
     const host = normalizeHostname(hostname);
     const normalized = normalizeDomainModes(domainModes);
@@ -129,15 +135,15 @@
       : "default";
   }
 
-  function contextForHostname(enabled, hostname, rules, domainModes) {
+  // defaultMode: what to ask for on a website with nothing remembered.
+  function contextForHostname(enabled, hostname, rules, domainModes, defaultMode = "default") {
     if (!enabled) return { route: "default", mode: "default" };
     const route = routeForHostname(hostname, rules);
     // A configured English rule is a hard lock. Do not let a remembered
     // session mode compete with it; the native side also blocks the hotkey.
-    const mode = route === "english"
-      ? "default"
-      : modeForHostname(hostname, domainModes);
-    return { route, mode };
+    if (route === "english") return { route, mode: "default" };
+    const mode = modeForHostname(hostname, domainModes);
+    return { route, mode: mode === "default" ? normalizeMode(defaultMode) : mode };
   }
 
   // What the toolbar badge should say about a hostname:
@@ -157,8 +163,10 @@
     if (!host.includes(".") || /^\d+(\.\d+){3}$/.test(host)) return host;
     const labels = host.split(".");
     const tld = labels[labels.length - 1];
+    const second = labels[labels.length - 2];
     const suffixLabels = labels.length >= 3 && tld.length === 2
-      && SECOND_LEVEL_LABELS.has(labels[labels.length - 2]) ? 2 : 1;
+      && (SECOND_LEVEL_LABELS.has(second)
+        || (tld === "vn" && VN_SECOND_LEVEL_LABELS.has(second))) ? 2 : 1;
     return labels.slice(-(suffixLabels + 1)).join(".");
   }
 
@@ -272,6 +280,7 @@
     isValidHostname,
     normalizeRules,
     normalizeDomainModes,
+    normalizeMode,
     hasHardParent,
     matchRule,
     routeForHostname,
