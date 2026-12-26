@@ -27,8 +27,8 @@ async function flushTasks() {
 
 // options: local/session/sync seed data, url of the active tab, focused,
 // storageDelay (ms) to make the first reads slow, connectFails to simulate a
-// missing native host, wakeEvent / wakeStorageChange to deliver an event during
-// startup,
+// missing native host, wakeEvent / wakeStorageChange / wakeMessage to deliver
+// an event during startup (the reply to the message is in wakeReply),
 // userAgent/brands/tabExtra/chromeExtra to vary browser detection,
 // version of the running extension, latestTag of the newest GitHub release
 // (none by default, which GitHub answers with 404), fetchFails for no network.
@@ -56,10 +56,12 @@ async function startBackground(options = {}) {
   const badges = [];
   const ports = [];
   const intervals = [];
+  const timers = [];
   const events = {
     onInstalled: eventTarget(),
     onStartup: eventTarget(),
     onMessage: eventTarget(),
+    onConnect: eventTarget(),
     onActivated: eventTarget(),
     onUpdated: eventTarget(),
     onRemoved: eventTarget(),
@@ -120,6 +122,7 @@ async function startBackground(options = {}) {
       onInstalled: events.onInstalled,
       onStartup: events.onStartup,
       onMessage: events.onMessage,
+      onConnect: events.onConnect,
       getManifest() { return { version: options.version || "0.2.0" }; },
       lastError: null
     },
@@ -130,6 +133,7 @@ async function startBackground(options = {}) {
       onChanged: storageChanged
     },
     windows: {
+      WINDOW_ID_NONE: -1,
       async getLastFocused() { return { id: 1, focused: state.focused }; },
       async getAll() { return state.openWindows; },
       onRemoved: events.onWindowRemoved,
@@ -174,8 +178,14 @@ async function startBackground(options = {}) {
     },
     URL,
     Promise,
-    setTimeout,
-    clearTimeout,
+    setTimeout(callback, delay) {
+      const timer = { callback, at: state.now + delay };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimeout(timer) {
+      if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1);
+    },
     setInterval(callback) { intervals.push(callback); },
     console
   }, { filename: "background.js" });
@@ -185,11 +195,29 @@ async function startBackground(options = {}) {
   // A settings write from the options page can be what wakes the worker: the
   // stored value is already the new one when the change event is delivered.
   if (options.wakeStorageChange) storageChanged.emit(options.wakeStorageChange, "local");
+  let wakeReply;
+  if (options.wakeMessage) {
+    events.onMessage.emit(options.wakeMessage, {}, (value) => { wakeReply = value; });
+  }
   await flushTasks();
   if (options.storageDelay) {
     await new Promise((resolve) => setTimeout(resolve, options.storageDelay * 3));
     await flushTasks();
   }
+
+  // Advances the fake clock, running the timers that come due on the way.
+  const wait = async (milliseconds) => {
+    const end = state.now + milliseconds;
+    for (;;) {
+      const [next] = timers.filter((timer) => timer.at <= end).sort((a, b) => a.at - b.at);
+      if (!next) break;
+      timers.splice(timers.indexOf(next), 1);
+      state.now = next.at;
+      next.callback();
+      await flushTasks();
+    }
+    state.now = end;
+  };
 
   return {
     data,
@@ -200,7 +228,10 @@ async function startBackground(options = {}) {
     events,
     // The same storage areas the popup and options page write to.
     storage: api.storage,
+    windows: api.windows,
+    wakeReply,
     flushTasks,
+    wait,
     get port() { return ports.at(-1); },
     // Delivers a message from the native host on the current connection.
     async native(message) {
@@ -218,7 +249,7 @@ async function startBackground(options = {}) {
     },
     // Advances the fake clock and fires the heartbeat interval once.
     async tick(milliseconds = 2000) {
-      state.now += milliseconds;
+      await wait(milliseconds);
       for (const callback of intervals) callback();
       await flushTasks();
     },
@@ -234,6 +265,20 @@ async function startBackground(options = {}) {
       if (keepOpen === true) await replied;
       await flushTasks();
       return reply;
+    },
+    // Opens the popup, which takes the focus from the page, and returns a
+    // function that closes it again. The focus follows 200 ms later.
+    async openPopup() {
+      const popup = { name: "popup", onDisconnect: eventTarget() };
+      state.focused = false;
+      events.onConnect.emit(popup);
+      await flushTasks();
+      return async () => {
+        popup.onDisconnect.emit(popup);
+        await flushTasks();
+        await wait(200);
+        state.focused = true;
+      };
     },
     lastBadgeText() {
       return badges.filter((entry) => "text" in entry).at(-1);

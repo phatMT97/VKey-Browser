@@ -38,7 +38,7 @@ test("manifest asks only for the permissions the code uses and declares the shor
   for (const page of ["popup.html", "options.html"]) {
     const html = fs.readFileSync(path.join(root, "src", page), "utf8");
     const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((match) => match[1]);
-    assert.deepEqual(scripts, ["rules.js", "i18n.js", page.replace(".html", ".js")]);
+    assert.deepEqual(scripts, ["rules.js", "i18n.js", "ui.js", page.replace(".html", ".js")]);
   }
 });
 

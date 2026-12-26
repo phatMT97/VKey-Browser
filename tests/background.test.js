@@ -208,6 +208,14 @@ test("the shortcut cycles the rule that governs the active tab", async () => {
   assert.equal(background.posted.at(-1).route, "default");
 });
 
+test("pressing the shortcut twice in a row counts twice", async () => {
+  const background = await startBackground();
+  background.events.onCommand.emit("cycle-route");
+  background.events.onCommand.emit("cycle-route");
+  await background.flushTasks();
+  assert.deepEqual(background.data.local.rules.map((rule) => rule.route), ["tsf"]);
+});
+
 test("remembered modes move to local storage when they should survive a restart", async () => {
   const background = await startBackground({
     session: { domainModes: { "example.com": "english" } }
@@ -306,6 +314,31 @@ test("settings switched while the worker was asleep still take effect", async ()
   assert.equal(syncing.posted.at(-1).route, "english");
 });
 
+test("a mode set while the switch to keep modes is still being handled is not lost", async () => {
+  // The worker starts because of the message; the switch was a moment earlier,
+  // so its change event arrives after the mode has been saved.
+  const switched = async (persistModes, voz, change) => {
+    const background = await startBackground({
+      local: { persistModes, ...voz.local },
+      session: voz.session,
+      wakeMessage: { type: "set-mode", hostname: "example.com", mode: "vietnamese" }
+    });
+    background.storage.onChanged.emit({ persistModes: change }, "local");
+    await background.flushTasks();
+    return background.data;
+  };
+  const voz = { domainModes: { "voz.vn": "english" } };
+  const both = { "voz.vn": "english", "example.com": "vietnamese" };
+
+  const kept = await switched(true, { session: voz }, { oldValue: false, newValue: true });
+  assert.deepEqual({ ...kept.local.domainModes }, both);
+  assert.equal("domainModes" in kept.session, false);
+
+  const dropped = await switched(false, { local: voz }, { oldValue: true, newValue: false });
+  assert.deepEqual({ ...dropped.session.domainModes }, both);
+  assert.equal("domainModes" in dropped.local, false);
+});
+
 test("synced rules changed elsewhere while this browser was closed are not lost", async () => {
   const pairs = (list) => list.map((rule) => `${rule.hostname}=${rule.route}`);
   const voz = { hostname: "voz.vn", route: "english" };
@@ -342,6 +375,27 @@ test("synced rules changed elsewhere while this browser was closed are not lost"
   assert.deepEqual(pairs(diverged.data.local.syncBase), merged);
 });
 
+test("a rule added while the synced rules are being read is not lost", async () => {
+  const voz = { hostname: "voz.vn", route: "english" };
+  const github = { hostname: "github.com", route: "english" };
+  const background = await startBackground({
+    local: { syncRules: true, rules: [voz], syncBase: [voz] }, sync: { rules: [voz] }
+  });
+  const { get } = background.storage.sync;
+  background.storage.sync.get = async (defaults) => {
+    background.storage.sync.get = get;
+    const remote = await get(defaults);
+    await background.storage.local.set({ rules: [voz, ENGLISH_RULE] });
+    return remote;
+  };
+  await background.storage.sync.set({ rules: [voz, github] });
+  await background.flushTasks();
+  const all = ["example.com", "github.com", "voz.vn"];
+  assert.deepEqual(background.data.local.rules.map((rule) => rule.hostname), all);
+  assert.deepEqual(background.data.sync.rules.map((rule) => rule.hostname), all);
+  assert.equal(background.posted.at(-1).route, "english");
+});
+
 test("turning sync off forgets the agreement so turning it on merges again", async () => {
   const background = await startBackground({
     local: { syncRules: true, rules: [ENGLISH_RULE], syncBase: [ENGLISH_RULE] },
@@ -363,8 +417,7 @@ test("forgetting a site drops only its remembered mode", async () => {
   });
   assert.equal(background.posted.at(-1).mode, "english");
 
-  assert.deepEqual({ ...(await background.message({ type: "forget-mode", hostname: "example.com" })) },
-    { ok: true });
+  assert.equal((await background.message({ type: "forget-mode", hostname: "example.com" })).ok, true);
   assert.deepEqual({ ...background.data.session.domainModes }, { "voz.vn": "vietnamese" });
   assert.equal(background.posted.at(-1).mode, "default");
 
@@ -563,4 +616,225 @@ test("an event pushed between replies belongs to the last answered context", asy
   await background.reply({ ok: true });
   await background.native({ ...modeChanged("example.com", "vietnamese"), push: true });
   assert.deepEqual({ ...background.data.session.domainModes }, { "example.com": "vietnamese" });
+});
+
+test("forgotten modes can be brought back", async () => {
+  const background = await startBackground({
+    session: {
+      domainModes: { "example.com": "english", "voz.vn": "vietnamese" },
+      privateModes: { "private.test": "english" }
+    }
+  });
+  background.state.openWindows = [{ id: 1, incognito: false }, { id: 2, incognito: true }];
+  const { forgotten } = await background.message({ type: "forget-all-modes" });
+  assert.deepEqual({ ...background.data.session.domainModes }, {});
+  assert.deepEqual({ ...background.data.session.privateModes }, {});
+
+  // Learned again before the undo: the newer mode stays.
+  await background.native(modeChanged("example.com", "vietnamese"));
+  await background.message({ type: "restore-modes", forgotten });
+  assert.deepEqual({ ...background.data.session.domainModes },
+    { "example.com": "vietnamese", "voz.vn": "vietnamese" });
+  assert.deepEqual({ ...background.data.session.privateModes }, { "private.test": "english" });
+
+  // Undoing after the last incognito window is gone does not revive its modes.
+  const late = await background.message({ type: "forget-mode", hostname: "private.test" });
+  background.state.openWindows = [{ id: 1, incognito: false }];
+  await background.message({ type: "restore-modes", forgotten: late.forgotten });
+  assert.deepEqual({ ...background.data.session.privateModes }, {});
+
+  assert.equal((await background.message({ type: "restore-modes" })).ok, true);
+  assert.equal(Object.keys(background.data.session.domainModes).length, 2);
+});
+
+test("a hotkey reported after routing was paused is still remembered", async () => {
+  const background = await startBackground();
+  await background.storage.local.set({ enabled: false });
+  await background.flushTasks();
+  await background.reply(modeChanged("example.com", "vietnamese"));
+  assert.deepEqual({ ...background.data.session.domainModes }, { "example.com": "vietnamese" });
+});
+
+test("a context without a website is sent once instead of on every beat", async () => {
+  const background = await startBackground();
+  const sent = async () => {
+    const before = background.posted.length;
+    await background.tick();
+    await background.tick();
+    return background.posted.length - before;
+  };
+  assert.equal(await sent(), 2);
+  await background.storage.local.set({ enabled: false });
+  await background.flushTasks();
+  assert.equal(background.posted.at(-1).focused, false);
+  assert.equal(await sent(), 0);
+
+  await background.storage.local.set({ enabled: true });
+  await background.flushTasks();
+  assert.equal(background.posted.at(-1).focused, true);
+  background.state.focused = false;
+  assert.equal(await sent(), 1);
+  assert.equal(await sent(), 0);
+
+  // A new connection starts with a host that has not been told anything.
+  background.port.onDisconnect.emit(background.port);
+  await background.tick();
+  assert.equal(background.state.connectAttempts, 2);
+  assert.equal(await sent(), 0);
+  assert.equal(background.posted.at(-1).focused, false);
+});
+
+test("a mode chosen in the popup applies as soon as the page has the focus back", async () => {
+  const background = await startBackground();
+  await background.reply(modeChanged("example.com", "english"));
+  const first = background.port;
+
+  // Taking the focus makes even an older host report a pending hotkey.
+  const closePopup = await background.openPopup();
+  assert.equal(background.posted.at(-1).focused, false);
+  await background.message({ type: "set-mode", hostname: "example.com", mode: "vietnamese" });
+  // The clean connection is made while the popup is still open.
+  assert.equal(first.disconnected, true);
+  assert.equal(background.state.connectAttempts, 2);
+
+  await closePopup();
+  assert.equal(background.posted.at(-1).focused, false);
+  // No heartbeat and no event from the browser: the extension looks by itself.
+  await background.wait(100);
+  assert.equal(background.posted.at(-1).focused, true);
+  assert.equal(background.posted.at(-1).mode, "vietnamese");
+  assert.equal(background.state.connectAttempts, 2);
+});
+
+test("a browser that stays in the background is soon left alone", async () => {
+  const background = await startBackground();
+  let looks = 0;
+  const { getLastFocused } = background.windows;
+  background.windows.getLastFocused = () => { looks += 1; return getLastFocused(); };
+  background.state.focused = false;
+  await background.tick();
+  await background.wait(60_000);
+  assert.equal(looks, 41);
+});
+
+test("the badge warns while VKey cannot be reached", async () => {
+  const background = await startBackground({
+    connectFails: true, local: { rules: [ENGLISH_RULE], language: "en" }
+  });
+  assert.equal(background.lastBadgeText().text, "!");
+  assert.equal(background.lastTitle().title, "VKey Browser — not working with VKey, click to see why");
+  assert.equal(background.data.session.nativeState.status, "error");
+  // Retries that fail as well change nothing the user can see.
+  const before = background.badges.length;
+  await background.tick();
+  await background.tick(4000);
+  assert.equal(background.state.connectAttempts, 3);
+  assert.equal(background.badges.length, before);
+
+  await background.storage.local.set({ enabled: false });
+  await background.flushTasks();
+  assert.equal(background.lastBadgeText().text, "OFF");
+  await background.storage.local.set({ enabled: true });
+
+  background.state.connectFails = false;
+  await background.tick(8000);
+  await background.reply({ ok: true });
+  assert.equal(background.lastBadgeText().text, "EN");
+  assert.deepEqual({ ...background.data.session.nativeState }, { status: "connected", error: "" });
+
+  await background.reply({ ok: false, error: "browser_allowlist" });
+  assert.equal(background.lastBadgeText().text, "!");
+
+  // A worker that restarts does not start over with "connecting".
+  const restarted = await startBackground({
+    session: { nativeState: { status: "error", error: "Native host has exited." } }
+  });
+  assert.equal(restarted.lastBadgeText().text, "!");
+  await restarted.reply({ ok: true });
+  assert.equal(restarted.lastBadgeText().text, "");
+});
+
+test("a page that wakes the worker learns why VKey cannot be reached", async () => {
+  // The retry fails like the last time, so no change will follow this answer.
+  const nativeState = { status: "error", error: "Specified native messaging host not found." };
+  const background = await startBackground({
+    connectFails: true, session: { nativeState }, wakeMessage: { type: "get-native-status" }
+  });
+  assert.deepEqual({ ...background.wakeReply }, nativeState);
+  assert.equal(background.state.connectAttempts, 1);
+});
+
+test("modes saved in quick succession are all kept", async () => {
+  const background = await startBackground();
+  const setMode = (hostname) =>
+    background.message({ type: "set-mode", hostname, mode: "english" });
+  // The third one arrives while the change event of the first is still waiting
+  // behind the second.
+  const third = new Promise((resolve) => {
+    let sent = false;
+    background.storage.onChanged.addListener((changes) => {
+      if (!changes.domainModes || sent) return;
+      sent = true;
+      resolve(setMode("three.test"));
+    });
+  });
+  await Promise.all([setMode("one.test"), setMode("two.test"), third]);
+  assert.deepEqual({ ...background.data.session.domainModes },
+    { "one.test": "english", "two.test": "english", "three.test": "english" });
+});
+
+test("coming back to the browser retries without waiting out a long delay", async () => {
+  const background = await startBackground({ connectFails: true });
+  for (let beat = 0; beat < 15; beat += 1) await background.tick();
+  const attempts = background.state.connectAttempts;
+  await background.tick();
+  assert.equal(background.state.connectAttempts, attempts);
+
+  background.events.onFocusChanged.emit(-1);
+  await background.flushTasks();
+  assert.equal(background.state.connectAttempts, attempts);
+  background.events.onFocusChanged.emit(1);
+  await background.flushTasks();
+  assert.equal(background.state.connectAttempts, attempts + 1);
+  // Right after an attempt there is nothing new to find out.
+  background.events.onFocusChanged.emit(1);
+  await background.flushTasks();
+  assert.equal(background.state.connectAttempts, attempts + 1);
+});
+
+test("setting the clock back does not stop the retries", async () => {
+  const background = await startBackground({ connectFails: true });
+  background.state.now -= 24 * 60 * 60 * 1000;
+  await background.tick();
+  assert.equal(background.state.connectAttempts, 2);
+});
+
+test("the browser's own pages are routed only once something is set for them", async () => {
+  const background = await startBackground({
+    url: "chrome://newtab/", local: { defaultMode: "english" }
+  });
+  assert.equal(background.posted.at(-1).focused, false);
+  assert.equal(background.posted.at(-1).hostname, "");
+
+  await background.message({ type: "set-mode", hostname: "browser:internal", mode: "vietnamese" });
+  assert.deepEqual({ ...background.posted.at(-1) }, {
+    protocol: 2, browser: "chrome.exe", hostname: "browser:internal",
+    route: "default", mode: "vietnamese", focused: true
+  });
+  assert.equal(background.lastBadgeText().text, "V");
+  // From here on the hotkey is remembered, for every such page.
+  await background.reply(modeChanged("browser:internal", "english"));
+  background.state.url = "about:blank";
+  await background.tick();
+  assert.equal(background.posted.at(-1).mode, "english");
+
+  await background.message({ type: "forget-mode", hostname: "browser:internal" });
+  assert.equal(background.posted.at(-1).focused, false);
+
+  background.events.onCommand.emit("cycle-route");
+  await background.flushTasks();
+  assert.equal(background.posted.at(-1).hostname, "browser:internal");
+  assert.equal(background.posted.at(-1).route, "english");
+  assert.equal(background.lastTitle().title,
+    "VKey Browser — Tab mới & trang nội bộ: English (hard)");
 });

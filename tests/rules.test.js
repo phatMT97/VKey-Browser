@@ -224,3 +224,72 @@ test("release tags are compared with the running version number by number", () =
   assert.equal(rules.isNewerVersion("", "0.2.0"), false);
   assert.equal(rules.isNewerVersion("0.3.0", undefined), false);
 });
+
+test("a tab maps to its website or to the browser's own pages", () => {
+  const site = (url, status = "complete") => rules.siteForTab({ url, status });
+  assert.equal(site("https://Sub.Example.com/path"), "sub.example.com");
+  for (const url of ["chrome://newtab/", "edge://settings/", "about:home", "about:blank",
+    "file:///C:/a.html", "chrome-extension://abc/options.html"]) {
+    assert.equal(site(url), rules.INTERNAL_HOSTNAME, url);
+  }
+  assert.equal(site("chrome://newtab/", "loading"), rules.INTERNAL_HOSTNAME);
+  // Rejected by the host, unknown, or a new tab on its way to a website.
+  for (const url of ["http://[::1]:3000/", "http://my_app.local/", "", undefined]) {
+    assert.equal(site(url), "", String(url));
+  }
+  assert.equal(site("about:blank", "loading"), "");
+  assert.equal(rules.siteForTab(undefined), "");
+});
+
+test("the browser's own pages take rules but cannot be typed as a domain", () => {
+  const internal = rules.INTERNAL_HOSTNAME;
+  assert.equal(rules.isValidHostname(internal), true);
+  assert.equal(rules.isValidHostname("browser:other"), false);
+  assert.equal(rules.parseHostnameInput(internal), "");
+  assert.deepEqual(rules.scopeCandidates(internal), [internal]);
+  const hard = rules.applyRoute([], internal, internal, "english");
+  assert.equal(rules.statusForContext(true, internal, hard, {}), "hard-english");
+  assert.equal(rules.statusForContext(true, "example.com", hard, {}), "none");
+});
+
+test("undoing a change leaves later edits of other domains alone", () => {
+  const pairs = (list) => list.map((rule) => `${rule.hostname}=${rule.route}`);
+  const before = rules.normalizeRules([
+    { hostname: "example.com", route: "english" },
+    { hostname: "chat.example.com", route: "default" },
+    { hostname: "voz.vn", route: "tsf" }
+  ]);
+  // Removing the parent also drops the exception that depended on it.
+  const after = rules.normalizeRules(before.filter((rule) => rule.hostname !== "example.com"));
+  assert.deepEqual(pairs(after), ["voz.vn=tsf"]);
+  const now = rules.normalizeRules([
+    { hostname: "voz.vn", route: "english" }, { hostname: "new.test", route: "tsf" }
+  ]);
+  assert.deepEqual(pairs(rules.revertRules(now, before, after)),
+    ["chat.example.com=default", "example.com=english", "new.test=tsf", "voz.vn=english"]);
+
+  // An added rule goes away again, an overwritten one gets its old route back.
+  const added = rules.normalizeRules([...before, { hostname: "new.test", route: "tsf" }]);
+  assert.deepEqual(pairs(rules.revertRules(added, before, added)), pairs(before));
+  const changed = rules.normalizeRules([...before, { hostname: "voz.vn", route: "english" }]);
+  assert.deepEqual(pairs(rules.revertRules(changed, before, changed)), pairs(before));
+});
+
+test("lists are ordered by website, each followed by its subdomains", () => {
+  assert.deepEqual(rules.sortBySite(["voz.vn", "m.facebook.com", "example.com.vn", "facebook.com",
+    "business.facebook.com", "figma.com", rules.INTERNAL_HOSTNAME, "a.business.facebook.com"]),
+  [rules.INTERNAL_HOSTNAME, "example.com.vn", "facebook.com", "business.facebook.com",
+    "a.business.facebook.com", "m.facebook.com", "figma.com", "voz.vn"]);
+});
+
+test("only Vietnamese names are shown in their own letters", () => {
+  const shown = (name) => rules.displayHostname(name);
+  assert.equal(shown("xn--tingvit-5t4cyc.vn"), "tiếngviệt.vn");
+  assert.equal(shown("www.xn--bo-mi-xqa5384c.vn"), "www.báo-mới.vn");
+  assert.equal(shown("xn--trng-i-hc-ugb95om83ppqaxg.edu.vn"), "trường-đại-học.edu.vn");
+  for (const name of ["example.com", "192.168.1.1", "", rules.INTERNAL_HOSTNAME,
+    // Cyrillic letters that look like apple.com, German, and malformed names.
+    "xn--80ak6aa92e.com", "xn--mnchen-3ya.de", "xn--facebook-.com", "xn--.vn", "xn--99999999999.vn"]) {
+    assert.equal(shown(name), name);
+  }
+});

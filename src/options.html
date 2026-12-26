@@ -8,9 +8,18 @@
 </head>
 <body class="options">
   <main>
-    <p class="eyebrow">VKEY BROWSER</p>
+    <header>
+      <p class="eyebrow">VKEY BROWSER</p>
+      <p id="connection" class="connection" data-state="connecting" role="status"></p>
+    </header>
     <h1 data-i18n="optionsHeading"></h1>
     <p class="lede" data-i18n="optionsLede"></p>
+    <div id="help" class="notice" hidden>
+      <p id="help-text"></p>
+      <p id="help-detail" class="detail"></p>
+      <a href="https://github.com/phatMT97/VKey/blob/Main/docs/BROWSER_EXTENSION.md"
+         target="_blank" rel="noopener noreferrer" data-i18n="helpLink"></a>
+    </div>
     <a id="update" class="update" href="https://github.com/phatMT97/VKey-Browser/releases/latest"
        target="_blank" rel="noopener noreferrer" hidden></a>
     <label class="toggle-row">
@@ -20,24 +29,34 @@
       </span>
       <input id="enabled" type="checkbox" role="switch">
     </label>
+
+    <h2><span data-i18n="sectionRules"></span> <span id="rules-count" class="count"></span></h2>
+    <p class="note" data-i18n="rulesHint"></p>
     <form id="add-form">
       <input id="hostname-input" type="text" inputmode="url" autocomplete="off" spellcheck="false"
-             data-i18n-placeholder="hostnamePlaceholder" data-i18n-aria-label="hostnameLabel" required>
+             data-i18n-placeholder="hostnamePlaceholder" data-i18n-aria-label="hostnameLabel"
+             aria-describedby="add-error" required>
       <select id="route-input" data-i18n-aria-label="routeLabel">
         <option value="english" data-i18n="optionEnglish"></option>
         <option value="tsf" data-i18n="optionTsf"></option>
       </select>
       <button type="submit" data-i18n="add"></button>
     </form>
-    <p id="status" role="status"></p>
+    <p id="add-error" class="error" role="alert"></p>
     <input id="search" type="search" autocomplete="off" spellcheck="false"
            data-i18n-placeholder="searchPlaceholder" data-i18n-aria-label="searchPlaceholder" hidden>
-    <div id="rules" class="rule-list"></div>
+    <ul id="rules" class="rule-list"></ul>
+    <p id="rules-empty" class="note"></p>
+    <div id="internal-tip" class="tip">
+      <span data-i18n="internalHint"></span>
+      <button id="internal-add" type="button" class="secondary" data-i18n="internalAdd"></button>
+    </div>
 
-    <h2 data-i18n="sectionLearned"></h2>
+    <h2><span data-i18n="sectionLearned"></span> <span id="learned-count" class="count"></span></h2>
     <input id="learned-search" type="search" autocomplete="off" spellcheck="false"
            data-i18n-placeholder="searchPlaceholder" data-i18n-aria-label="searchPlaceholder" hidden>
-    <div id="learned" class="rule-list"></div>
+    <ul id="learned" class="rule-list"></ul>
+    <p id="learned-empty" class="note"></p>
     <div class="button-row">
       <button id="forget-all" type="button" class="secondary" data-i18n="forgetAll" hidden></button>
     </div>
@@ -72,7 +91,14 @@
       </span>
       <input id="sync-rules" type="checkbox" role="switch">
     </label>
-    <p id="sync-error" class="error" role="status" hidden></p>
+    <p id="sync-error" class="error" role="status"></p>
+    <div class="toggle-row">
+      <span>
+        <strong id="shortcut"></strong>
+        <small data-i18n="shortcutHint"></small>
+      </span>
+      <button id="shortcut-change" type="button" class="secondary" data-i18n="shortcutChange"></button>
+    </div>
     <label class="field">
       <span data-i18n="languageLabel"></span>
       <select id="language">
@@ -80,11 +106,17 @@
         <option value="en">English</option>
       </select>
     </label>
-    <p id="shortcut" class="note"></p>
     <aside data-i18n="asideNote"></aside>
   </main>
+  <div id="toast" class="toast">
+    <p id="status" role="status"></p>
+    <button id="undo" type="button" class="link" title="Ctrl+Z" aria-keyshortcuts="Control+Z"
+            data-i18n="undo" hidden></button>
+    <button id="dismiss" type="button" class="link" data-i18n-aria-label="dismiss" hidden>✕</button>
+  </div>
   <script src="rules.js"></script>
   <script src="i18n.js"></script>
+  <script src="ui.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

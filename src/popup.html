@@ -8,8 +8,19 @@
 </head>
 <body class="popup">
   <main>
-    <p class="eyebrow">VKEY BROWSER</p>
+    <header>
+      <p class="eyebrow">VKEY BROWSER</p>
+      <p id="connection" class="connection" data-state="connecting" role="status"></p>
+    </header>
     <h1 id="hostname"></h1>
+    <div id="help" class="notice" hidden>
+      <p id="help-text"></p>
+      <p id="help-detail" class="detail"></p>
+      <a href="https://github.com/phatMT97/VKey/blob/Main/docs/BROWSER_EXTENSION.md"
+         target="_blank" rel="noopener noreferrer" data-i18n="helpLink"></a>
+    </div>
+    <a id="update" class="update" href="https://github.com/phatMT97/VKey-Browser/releases/latest"
+       target="_blank" rel="noopener noreferrer" hidden></a>
     <label class="toggle-row">
       <span>
         <strong data-i18n="masterTitle"></strong>
@@ -17,31 +28,32 @@
       </span>
       <input id="enabled" type="checkbox" role="switch">
     </label>
-    <p id="connection" class="connection" data-state="connecting" role="status"></p>
-    <a id="update" class="update" href="https://github.com/phatMT97/VKey-Browser/releases/latest"
-       target="_blank" rel="noopener noreferrer" hidden></a>
-    <label id="scope-row" class="field" hidden>
-      <span data-i18n="scopeLabel"></span>
-      <select id="scope"></select>
-    </label>
-    <fieldset id="routes">
-      <label><input type="radio" name="route" value="default"> <span data-i18n="routeDefault"></span></label>
-      <label><input type="radio" name="route" value="english"> <span data-i18n="routeEnglish"></span></label>
-      <label><input type="radio" name="route" value="tsf"> <span data-i18n="routeTsf"></span></label>
-    </fieldset>
-    <p id="inherited" class="note"></p>
-    <fieldset id="modes">
-      <legend data-i18n="modeLegend"></legend>
-      <label><input type="radio" name="mode" value="vietnamese"> <span data-i18n="modeVietnamese"></span></label>
-      <label><input type="radio" name="mode" value="english"> <span data-i18n="modeEnglish"></span></label>
-    </fieldset>
-    <p id="remembered" class="note"></p>
-    <button id="forget" type="button" class="secondary" data-i18n="forgetSite" hidden></button>
+    <p id="unsupported" class="note" data-i18n="unsupportedNote" hidden></p>
+    <div id="controls">
+      <label id="scope-row" class="field" hidden>
+        <span data-i18n="scopeLabel"></span>
+        <select id="scope"></select>
+      </label>
+      <fieldset id="routes">
+        <label><input type="radio" name="route" value="default"> <span data-i18n="routeDefault"></span></label>
+        <label><input type="radio" name="route" value="english"> <span data-i18n="routeEnglish"></span></label>
+        <label><input type="radio" name="route" value="tsf"> <span data-i18n="routeTsf"></span></label>
+      </fieldset>
+      <p id="route-note" class="note"></p>
+      <fieldset id="modes">
+        <legend id="modes-legend"></legend>
+        <button id="forget" type="button" class="link" data-i18n="forget"></button>
+        <label><input type="radio" name="mode" value="vietnamese"> <span data-i18n="modeVietnamese"></span></label>
+        <label><input type="radio" name="mode" value="english"> <span data-i18n="modeEnglish"></span></label>
+      </fieldset>
+      <p id="remembered" class="note"></p>
+    </div>
     <p id="status" role="status"></p>
     <button id="options" type="button" class="secondary" data-i18n="manageAll"></button>
   </main>
   <script src="rules.js"></script>
   <script src="i18n.js"></script>
+  <script src="ui.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

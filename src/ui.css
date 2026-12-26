@@ -13,6 +13,10 @@
   --accent-text: #ff806e;
   --accent-ink: #202842;
   --danger: #ff9a9a;
+  --danger-soft: rgb(255 154 154 / 0.1);
+  --good: #3ecf8e;
+  --waiting: #f2b33d;
+  --shadow: 0 10px 30px rgb(0 0 0 / 0.45);
   --eyebrow: var(--brand-coral);
   font: 14px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -30,6 +34,10 @@
     --accent-soft: rgb(254 90 70 / 0.1);
     --accent-text: #c2331d;
     --danger: #b3261e;
+    --danger-soft: rgb(179 38 30 / 0.07);
+    --good: #17814a;
+    --waiting: #a86200;
+    --shadow: 0 10px 30px rgb(27 34 56 / 0.18);
     --eyebrow: var(--accent-text);
   }
 }
@@ -46,6 +54,8 @@ body {
   margin: 0;
   background: var(--page);
   color: var(--text);
+  /* Chromium styles the body of extension pages with a 75% font size. */
+  font: inherit;
 }
 
 main {
@@ -56,7 +66,20 @@ main {
 
 .popup main {
   width: 320px;
-  padding: 20px;
+  padding: 16px;
+}
+
+/* Room below the last setting for the message at the bottom. */
+.options main {
+  padding-bottom: 96px;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 12px;
 }
 
 .eyebrow {
@@ -76,12 +99,18 @@ h1 {
 }
 
 h2 {
-  margin: 32px 0 12px;
+  margin: 36px 0 12px;
   color: var(--text);
   font-size: 16px;
 }
 
+.count {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
 .popup h1 {
+  margin-bottom: 12px;
   overflow-wrap: break-word;
 }
 
@@ -94,16 +123,21 @@ h2 {
   color: var(--text-muted);
 }
 
+a {
+  color: var(--accent-text);
+}
+
 fieldset {
   display: grid;
-  gap: 8px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   border: 0;
 }
 
 label,
-.rule {
+.rule,
+.toggle-row {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
@@ -130,7 +164,6 @@ label,
 #modes label:has(input:checked) {
   border-color: var(--brand-coral);
   background: var(--accent-soft);
-  box-shadow: inset 3px 0 0 var(--brand-coral);
 }
 
 #routes:disabled label,
@@ -144,30 +177,54 @@ label,
   padding-block: 6px;
 }
 
+.popup .toggle-row,
+.popup .field {
+  gap: 10px;
+}
+
+.popup .toggle-row {
+  min-height: 52px;
+}
+
 .popup #routes label,
 .popup #modes label {
   min-height: 38px;
 }
 
-.popup .field select {
-  min-height: 36px;
-  padding-block: 5px;
+/* A long hostname is cut in the box, not the label next to it. */
+.popup .field span {
+  flex: 0 0 auto;
+  font-size: 12px;
 }
 
-.popup #status:empty {
-  display: none;
+.popup .field select {
+  max-width: none;
+  min-height: 36px;
+  padding: 5px 8px;
 }
 
 #modes {
   grid-template-columns: 1fr 1fr;
-  margin-top: 14px;
+  margin-top: 12px;
 }
 
+/* A floated legend is laid out like any other child, here as the first cell. */
 #modes legend {
-  margin-bottom: 6px;
+  align-self: center;
+  float: left;
   padding: 0;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+#forget {
+  grid-area: 1 / 2;
+  justify-self: end;
+  font-size: 12px;
+}
+
+#modes label {
+  grid-row: 2;
 }
 
 .toggle-row,
@@ -189,12 +246,46 @@ label,
   color: var(--text-muted);
 }
 
-.toggle-row input {
-  width: 20px;
-  height: 20px;
+.toggle-row button {
+  flex: 0 0 auto;
+}
+
+input[role="switch"] {
+  position: relative;
+  width: 40px;
+  height: 24px;
   min-height: 0;
   flex: 0 0 auto;
+  margin: 0;
+  border: 1px solid var(--text-muted);
+  border-radius: 12px;
   padding: 0;
+  appearance: none;
+  background: var(--surface-strong);
+  cursor: pointer;
+  transition: border-color 180ms ease, background 180ms ease;
+}
+
+input[role="switch"]::before {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  content: "";
+  transition: transform 180ms ease, background 180ms ease;
+}
+
+input[role="switch"]:checked {
+  border-color: var(--brand-coral);
+  background: var(--brand-coral);
+}
+
+input[role="switch"]:checked::before {
+  background: var(--accent-ink);
+  transform: translateX(16px);
 }
 
 .field {
@@ -209,24 +300,66 @@ label,
   color: var(--text);
 }
 
-input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--brand-coral);
 }
 
 .connection {
-  margin: 4px 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
   color: var(--text-muted);
   font-size: 12px;
 }
 
-.connection[data-state="connected"] {
-  color: var(--accent-text);
+.connection::before {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--waiting);
+  content: "";
+}
+
+.connection[data-state="connected"]::before {
+  background: var(--good);
+}
+
+.connection[data-state="error"]::before {
+  background: var(--danger);
 }
 
 .connection[data-state="error"],
 .error {
   color: var(--danger);
+}
+
+.error {
+  margin: 8px 0;
+}
+
+.error:empty {
+  display: none;
+}
+
+.notice {
+  margin: 0 0 12px;
+  border-left: 3px solid var(--danger);
+  border-radius: 4px;
+  background: var(--danger-soft);
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.notice p {
+  margin: 0 0 6px;
+}
+
+.notice .detail {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .update {
@@ -267,8 +400,19 @@ input[type="search"] {
   color: var(--text);
 }
 
+/* The browser's own grey is hard to read on the dark theme. */
+::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 input[type="radio"] {
+  width: 16px;
+  height: 16px;
   min-height: 0;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0;
 }
 
 button {
@@ -289,12 +433,31 @@ button:active {
   transform: scale(0.98);
 }
 
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+  pointer-events: none;
+}
+
 button:focus-visible,
 input:not([type="checkbox"]):not([type="radio"]):focus-visible,
 select:focus-visible,
 label:has(input:focus-visible) {
   outline: 3px solid rgb(254 90 70 / 0.42);
   outline-offset: 2px;
+}
+
+button.link {
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+button.link:hover {
+  background: var(--accent-soft);
 }
 
 button.secondary {
@@ -311,7 +474,9 @@ button.secondary:hover {
 
 .popup button.secondary {
   width: 100%;
+  min-height: 38px;
   margin-top: 12px;
+  padding-block: 6px;
 }
 
 .button-row {
@@ -325,12 +490,16 @@ button.secondary:hover {
   display: grid;
   grid-template-columns: 1fr auto auto;
   gap: 8px;
-  margin: 24px 0 8px;
+  margin: 12px 0 8px;
 }
 
 #add-form select {
   background: var(--surface);
   color: var(--text);
+}
+
+#add-form input[aria-invalid="true"] {
+  border-color: var(--danger);
 }
 
 #search,
@@ -342,8 +511,13 @@ button.secondary:hover {
 .rule-list {
   display: grid;
   gap: 8px;
-  margin-top: 12px;
-  color: var(--text-muted);
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rule-list:empty {
+  display: none;
 }
 
 .rule {
@@ -356,6 +530,11 @@ button.secondary:hover {
 
 .rule span {
   overflow-wrap: anywhere;
+}
+
+/* A subdomain under the rule of its parent domain. */
+.rule.nested {
+  margin-left: 24px;
 }
 
 .rule select {
@@ -377,6 +556,23 @@ button.secondary:hover {
   color: var(--danger);
 }
 
+.tip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: var(--text-muted);
+}
+
+.tip span {
+  flex: 1 1 280px;
+}
+
 aside {
   margin-top: 28px;
   border-left: 3px solid var(--brand-coral);
@@ -386,9 +582,67 @@ aside {
 }
 
 #status {
-  min-height: 20px;
   margin: 10px 0 0;
   color: var(--accent-text);
+}
+
+.popup #status:empty {
+  display: none;
+}
+
+/* Always in the page, or screen readers would miss the first message. */
+.toast {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  display: flex;
+  max-width: calc(100vw - 32px);
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-strong);
+  box-shadow: var(--shadow);
+  padding: 8px 8px 8px 16px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 12px);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.toast.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+
+.toast #status {
+  margin: 0 8px 0 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.toast button {
+  min-height: 36px;
+  flex: 0 0 auto;
+  padding: 4px 10px;
+}
+
+/* Windows contrast themes drop backgrounds, and with them the drawn switch. */
+@media (forced-colors: active) {
+  input[role="switch"] {
+    width: 20px;
+    height: 20px;
+    appearance: auto;
+  }
+
+  input[role="switch"]::before {
+    content: none;
+  }
+
+  .connection::before {
+    forced-color-adjust: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -8,6 +8,10 @@
   // Mirrors IsSafeHostname in VKeyBrowserHost: anything else is rejected there.
   const HOSTNAME_PATTERN = /^[a-z0-9.-]+$/;
   const MAX_HOSTNAME_LENGTH = 253;
+  // The browser's own pages (new tab, settings, files, ...) share one made-up
+  // name, so rules and remembered modes work there like on a website. The ":"
+  // keeps it apart from every real hostname, and the host accepts it.
+  const INTERNAL_HOSTNAME = "browser:internal";
   // Second-level labels that act as public suffixes under country TLDs
   // (com.vn, co.uk, ...). A heuristic, not the Public Suffix List: it only
   // decides which parent domains the popup offers as a rule scope.
@@ -17,6 +21,8 @@
   ]);
   // Open to anyone under .vn, but ordinary names under other country TLDs.
   const VN_SECOND_LEVEL_LABELS = new Set(["ai", "id", "io"]);
+  // Every letter of the Vietnamese alphabet, plus what plain hostnames contain.
+  const VIETNAMESE_LABEL = /^[a-z0-9àáâãèéêìíòóôõùúýăđĩũơưạ-ỹ-]+$/;
   // Values produced by the normalizers below are remembered so hot paths
   // (one lookup per heartbeat) do not normalize them again.
   const normalizedRuleLists = new WeakSet();
@@ -27,10 +33,10 @@
   }
 
   function isValidHostname(value) {
-    return typeof value === "string"
+    return value === INTERNAL_HOSTNAME || (typeof value === "string"
       && value.length > 0
       && value.length <= MAX_HOSTNAME_LENGTH
-      && HOSTNAME_PATTERN.test(value);
+      && HOSTNAME_PATTERN.test(value));
   }
 
   function covers(parent, hostname) {
@@ -214,6 +220,27 @@
     return normalizeRules(next);
   }
 
+  // Undoes the change that turned `before` into `after`. Only the rules that
+  // change touched go back; whatever was edited elsewhere since then stays.
+  function revertRules(rules, before, after) {
+    const routes = (list) => new Map(rulesOf(list).map((rule) => [rule.hostname, rule.route]));
+    const was = routes(before);
+    const became = routes(after);
+    const touched = (rule) => was.get(rule.hostname) !== became.get(rule.hostname);
+    return normalizeRules([
+      ...rulesOf(rules).filter((rule) => !touched(rule)),
+      ...rulesOf(before).filter(touched)
+    ]);
+  }
+
+  // Orders hostnames for reading: by website, each followed by its subdomains.
+  function sortBySite(hostnames) {
+    const keys = new Map(hostnames.map((hostname) => [hostname, hostname === INTERNAL_HOSTNAME
+      ? ""
+      : `${registrableDomain(hostname)} ${hostname.split(".").reverse().join(" ")}`]));
+    return [...hostnames].sort((a, b) => (keys.get(a) < keys.get(b) ? -1 : 1));
+  }
+
   function nextRoute(route) {
     return ROUTES[(ROUTES.indexOf(route) + 1) % ROUTES.length];
   }
@@ -239,6 +266,67 @@
     } catch (_) {
       return "";
     }
+  }
+
+  // RFC 3492. Browsers turn "tiếngviệt" into punycode but offer no way back.
+  // Malformed input gives "" or nonsense; displayHostname() checks the result.
+  function decodePunycode(text) {
+    const delimiter = text.lastIndexOf("-");
+    const output = [...text.slice(0, Math.max(delimiter, 0))].map((char) => char.codePointAt(0));
+    let codePoint = 128;
+    let position = 0;
+    let bias = 72;
+    for (let index = delimiter > 0 ? delimiter + 1 : 0; index < text.length;) {
+      const start = position;
+      for (let weight = 1, k = 36; ; k += 36) {
+        if (index >= text.length) return "";
+        const code = text.charCodeAt(index);
+        index += 1;
+        // a-z count as 0-25, 0-9 as 26-35.
+        const digit = code >= 97 ? code - 97 : code - 22;
+        position += digit * weight;
+        const threshold = Math.min(Math.max(k - bias, 1), 26);
+        if (digit < threshold) break;
+        weight *= 36 - threshold;
+      }
+      const length = output.length + 1;
+      let delta = Math.floor((position - start) / (start === 0 ? 700 : 2));
+      delta += Math.floor(delta / length);
+      bias = 0;
+      for (; delta > 455; bias += 36) delta = Math.floor(delta / 35);
+      bias += Math.floor((36 * delta) / (delta + 38));
+      codePoint += Math.floor(position / length);
+      position %= length;
+      if (codePoint > 0x10ffff) return "";
+      output.splice(position, 0, codePoint);
+      position += 1;
+    }
+    return String.fromCodePoint(...output);
+  }
+
+  // The name to show for a hostname: a Vietnamese one in its own letters
+  // instead of "xn--...". Other scripts stay in punycode, because their letters
+  // can imitate a familiar name, and so does anything the browser would not
+  // turn back into this very hostname ("xn--facebook-.com").
+  function displayHostname(hostname) {
+    const shown = String(hostname || "").split(".").map((label) => {
+      const decoded = label.startsWith("xn--") ? decodePunycode(label.slice(4)) : "";
+      return VIETNAMESE_LABEL.test(decoded) ? decoded : label;
+    }).join(".");
+    return shown === hostname || hostnameFromUrl(`http://${shown}/`) === hostname ? shown : hostname;
+  }
+
+  // What a tab is to the rules: its hostname, INTERNAL_HOSTNAME for a page of
+  // the browser itself, or "" for an address the host rejects (IPv6, "_") and
+  // for a tab that has not reached its first page yet.
+  function siteForTab(tab) {
+    const url = String((tab && tab.url) || "");
+    if (/^https?:/i.test(url)) {
+      const hostname = hostnameFromUrl(url);
+      return isValidHostname(hostname) ? hostname : "";
+    }
+    if (!url || (url === "about:blank" && tab.status === "loading")) return "";
+    return INTERNAL_HOSTNAME;
   }
 
   // Accepts what people actually paste into the options page: a bare domain,
@@ -276,6 +364,7 @@
     ROUTES,
     MODES,
     NATIVE_PROTOCOL,
+    INTERNAL_HOSTNAME,
     normalizeHostname,
     isValidHostname,
     normalizeRules,
@@ -292,9 +381,13 @@
     scopeCandidates,
     defaultScope,
     applyRoute,
+    revertRules,
+    sortBySite,
     nextRoute,
     modeFromNativeMessage,
     hostnameFromUrl,
+    displayHostname,
+    siteForTab,
     parseHostnameInput,
     versionFromTag,
     isNewerVersion

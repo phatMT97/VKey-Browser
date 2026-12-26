@@ -12,11 +12,22 @@ const MODES_KEY = "domainModes";
 // Modes learned in incognito tabs. Only ever in storage.session, which stays
 // in memory, so those hostnames never reach the disk.
 const PRIVATE_MODES_KEY = "privateModes";
-// The native host expires a context 5 s after its last message and only
-// reports an accepted hotkey in reply to one, so this beat must stay short.
+// The state of the native connection, for the popup and the options page. In
+// storage.session it outlives this worker, so a missing host stays reported as
+// missing when the worker restarts.
+const NATIVE_STATE_KEY = "nativeState";
+// The native host expires a context 5 s after its last message, and an older
+// one only reports an accepted hotkey in reply to one, so this beat must stay
+// short.
 const HEARTBEAT_MS = 2000;
 const RECONNECT_MIN_MS = 2000;
 const RECONNECT_MAX_MS = 60000;
+// Chromium sends no event when a bubble (this popup, tab search, a permission
+// prompt) closes and the page has the focus again. Waiting for the heartbeat
+// would leave the page without its mode for up to 2 s, so look more often for
+// the first 10 s after the focus is gone.
+const FOCUS_RECHECK_MS = 250;
+const FOCUS_RECHECKS = 40;
 const RELEASES_API = "https://api.github.com/repos/phatMT97/VKey-Browser/releases/latest";
 const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000;
 const UPDATE_RETRY_MS = 60 * 60 * 1000;
@@ -33,9 +44,10 @@ const LOCAL_DEFAULTS = {
   syncError: "",
   syncBase: null,
   updateNextCheckAt: 0,
-  [MODES_KEY]: {}
+  [MODES_KEY]: null
 };
 const BADGES = {
+  "problem": { text: "!", color: "#d93025", textColor: "#ffffff", title: "titleProblem" },
   "off": { text: "OFF", color: "#6b7280", textColor: "#ffffff", title: "titleOff" },
   "none": { text: "", title: "titleNone" },
   "hard-english": { text: "EN", color: "#fe5a46", textColor: "#202842", title: "titleHardEnglish" },
@@ -49,9 +61,16 @@ let port = null;
 let sentContexts = [];
 // The last hotkey event received on the current port.
 let lastHotkey = null;
+// The last message sent on the current port, as JSON.
+let lastSent = "";
 let reconnectDelay = RECONNECT_MIN_MS;
+let lastConnectAt = 0;
 let nextConnectAt = 0;
+// status: connecting | connected | rejected | error. Changes only once a new
+// attempt has an outcome, so quiet retries do not make it flicker.
 let nativeState = { status: "connecting", error: "" };
+let focusRechecks = 0;
+let focusTimer = null;
 let enabled = true;
 let rules = VKeyRules.normalizeRules([]);
 let domainModes = VKeyRules.normalizeDomainModes({});
@@ -104,14 +123,30 @@ function browserExe() {
   return "chrome.exe";
 }
 
-function scheduleReconnect() {
+function setNativeState(status, error = "") {
+  const next = { status, error };
+  if (same(next, nativeState)) return;
+  nativeState = next;
+  api.storage.session.set({ [NATIVE_STATE_KEY]: next }).catch(() => {});
+  refreshBadges();
+}
+
+function connectionLost(error, fallback) {
+  port = null;
+  setNativeState("error", errorText(error, fallback));
   nextConnectAt = Date.now() + reconnectDelay;
   reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
 }
 
+// A wait longer than the longest delay means the clock was set back.
+function mayConnect() {
+  const wait = nextConnectAt - Date.now();
+  return wait <= 0 || wait > RECONNECT_MAX_MS;
+}
+
 function connect() {
-  if (port || Date.now() < nextConnectAt) return;
-  nativeState = { status: "connecting", error: "" };
+  if (port || !mayConnect()) return;
+  lastConnectAt = Date.now();
   try {
     const nativePort = api.runtime.connectNative(HOST_NAME);
     port = nativePort;
@@ -123,33 +158,32 @@ function connect() {
     let answered = null;
     sentContexts = unanswered;
     lastHotkey = null;
+    lastSent = "";
     nativePort.onMessage.addListener((message) => {
       if (port !== nativePort) return;
       const contexts = [answered];
-      if (!message || message.push !== true) {
-        answered = unanswered.shift() || answered;
-        contexts.push(answered);
-      }
+      const context = message && message.push === true ? null : unanswered.shift();
       if (message && message.ok === false) {
-        nativeState = { status: "rejected", error: message.error || "unknown" };
+        // The host keeps the context it accepted before this one.
+        setNativeState("rejected", String(message.error || "unknown"));
         return;
       }
-      nativeState = { status: "connected", error: "" };
+      if (context) {
+        answered = context;
+        contexts.push(context);
+      }
+      setNativeState("connected");
       reconnectDelay = RECONNECT_MIN_MS;
-      enqueue(() => rememberNativeMode(message, contexts)).catch(() => {});
+      const mode = VKeyRules.modeFromNativeMessage(message);
+      if (mode) enqueue(() => rememberNativeMode(mode, message.hostname, contexts)).catch(() => {});
     });
     nativePort.onDisconnect.addListener((disconnected) => {
       // Chromium reports the reason in runtime.lastError, Firefox on the port.
       const error = (disconnected && disconnected.error) || api.runtime.lastError;
-      if (port !== nativePort) return;
-      nativeState = { status: "error", error: errorText(error, "Native host disconnected") };
-      port = null;
-      scheduleReconnect();
+      if (port === nativePort) connectionLost(error, "Native host disconnected");
     });
   } catch (error) {
-    nativeState = { status: "error", error: errorText(error, "Native host unavailable") };
-    port = null;
-    scheduleReconnect();
+    connectionLost(error, "Native host unavailable");
   }
 }
 
@@ -157,10 +191,11 @@ function connect() {
 // on the same website for a context sent before that hotkey was known, and
 // ignores it. We do know it here, so the difference is deliberate (picked in
 // the popup, forgotten, another profile state): a new connection starts clean.
-function dropStaleHotkey(message) {
-  if (!port || !lastHotkey || message.mode === "default"
-      || message.hostname !== lastHotkey.hostname || message.mode === lastHotkey.mode) {
-    return;
+// Returns true when the connection was dropped.
+function dropStaleHotkey(hostname, mode) {
+  if (!port || !lastHotkey || mode === "default"
+      || hostname !== lastHotkey.hostname || mode === lastHotkey.mode) {
+    return false;
   }
   const old = port;
   port = null;
@@ -170,38 +205,36 @@ function dropStaleHotkey(message) {
   } catch (_) {
     // Already gone.
   }
+  return true;
 }
 
 function send(message, incognito) {
-  dropStaleHotkey(message);
+  dropStaleHotkey(message.hostname, message.mode);
   connect();
   if (!port) return;
+  // Only a focused context expires in the host or can bring back a hotkey, so
+  // "nothing to route" is said once and not on every beat.
+  const text = JSON.stringify(message);
+  if (!message.focused && text === lastSent) return;
   try {
     port.postMessage(message);
+    lastSent = text;
     sentContexts.push({ hostname: message.hostname, incognito });
-  } catch (_) {
-    port = null;
-    scheduleReconnect();
+  } catch (error) {
+    connectionLost(error, "Native host disconnected");
   }
 }
 
-function safeHostnameFromUrl(url) {
-  const hostname = VKeyRules.hostnameFromUrl(url);
-  // IPv6 literals and names with "_" are rejected by the host; treat them like
-  // internal pages instead of sending a context that would only bounce.
-  return VKeyRules.isValidHostname(hostname) ? hostname : "";
-}
-
+// The tab in front of the user, or EMPTY_CONTEXT while the browser is not.
 async function getActiveContext() {
   const focusedWindow = await api.windows.getLastFocused();
-  if (!focusedWindow) return EMPTY_CONTEXT;
+  if (!focusedWindow || !focusedWindow.focused) return EMPTY_CONTEXT;
   const [tab] = await api.tabs.query({ active: true, windowId: focusedWindow.id });
-  if (!tab) return EMPTY_CONTEXT;
+  if (!tab) return { ...EMPTY_CONTEXT, focused: true };
   if (tab.vivExtData !== undefined) detectedVivaldi = true;
-  const hostname = safeHostnameFromUrl(tab.url);
   return {
-    hostname,
-    focused: Boolean(focusedWindow.focused && hostname),
+    hostname: VKeyRules.siteForTab(tab),
+    focused: true,
     tabId: tab.id === undefined ? null : tab.id,
     incognito: tab.incognito === true
   };
@@ -214,8 +247,16 @@ function modesFor(incognito) {
     : domainModes;
 }
 
+// Every website is routed. The browser's own pages are only once something is
+// set for them; until then VKey works there as if there were no extension.
+function isRouted({ hostname, incognito }) {
+  if (hostname !== VKeyRules.INTERNAL_HOSTNAME) return hostname !== "";
+  return VKeyRules.matchRule(hostname, rules) !== null
+    || VKeyRules.modeForHostname(hostname, modesFor(incognito)) !== "default";
+}
+
 function nativeContext(context) {
-  const contextActive = enabled && context.focused;
+  const contextActive = enabled && context.focused && isRouted(context);
   const resolved = contextActive
     ? VKeyRules.contextForHostname(
       true, context.hostname, rules, modesFor(context.incognito), defaultMode)
@@ -233,7 +274,10 @@ function nativeContext(context) {
 
 function updateBadge(tabId, hostname, incognito) {
   if (!action || tabId === null || tabId === undefined) return;
-  const status = VKeyRules.statusForContext(enabled, hostname, rules, modesFor(incognito));
+  const failing = nativeState.status === "error" || nativeState.status === "rejected";
+  const status = enabled && failing
+    ? "problem"
+    : VKeyRules.statusForContext(enabled, hostname, rules, modesFor(incognito));
   const signature = `${status}|${hostname}|${language}`;
   if (badgeCache.get(tabId) === signature) return;
   badgeCache.set(tabId, signature);
@@ -255,7 +299,8 @@ function updateBadge(tabId, hostname, incognito) {
       quiet(() => action.setBadgeTextColor({ tabId, color: badge.textColor }));
     }
   }
-  quiet(() => action.setTitle({ tabId, title: VKeyI18n.t(language, badge.title, [hostname]) }));
+  const site = VKeyI18n.siteName(language, hostname);
+  quiet(() => action.setTitle({ tabId, title: VKeyI18n.t(language, badge.title, [site]) }));
 }
 
 async function refreshBadges() {
@@ -263,7 +308,7 @@ async function refreshBadges() {
   await ready;
   try {
     for (const tab of await api.tabs.query({ active: true })) {
-      updateBadge(tab.id, safeHostnameFromUrl(tab.url), tab.incognito === true);
+      updateBadge(tab.id, VKeyRules.siteForTab(tab), tab.incognito === true);
     }
   } catch (_) {
     // Badges are cosmetic; the next tab event retries.
@@ -275,7 +320,8 @@ async function publishActiveContext() {
   const sequence = ++publishSequence;
   let context = EMPTY_CONTEXT;
   try {
-    context = await getActiveContext();
+    // Nothing is routed while paused, whichever tab is open.
+    if (enabled) context = await getActiveContext();
   } catch (_) {
     context = EMPTY_CONTEXT;
   }
@@ -283,6 +329,13 @@ async function publishActiveContext() {
   if (sequence !== publishSequence) return;
   send(nativeContext(context), context.incognito);
   updateBadge(context.tabId, context.hostname, context.incognito);
+  clearTimeout(focusTimer);
+  if (context.focused) {
+    focusRechecks = FOCUS_RECHECKS;
+  } else if (enabled && port && focusRechecks > 0) {
+    focusRechecks -= 1;
+    focusTimer = setTimeout(publishActiveContext, FOCUS_RECHECK_MS);
+  }
 }
 
 function stateChanged() {
@@ -291,6 +344,13 @@ function stateChanged() {
 
 function modesArea() {
   return persistModes ? api.storage.local : api.storage.session;
+}
+
+// Only one storage area ever holds the remembered modes: called when the
+// setting has changed to the other one.
+async function moveModes() {
+  await modesArea().set({ [MODES_KEY]: domainModes });
+  await (persistModes ? api.storage.session : api.storage.local).remove(MODES_KEY);
 }
 
 async function saveModes(next) {
@@ -318,18 +378,16 @@ async function forgetClosedIncognito() {
 }
 
 // contexts: the ones the hotkey can belong to, most likely first.
-async function rememberNativeMode(message, contexts) {
+async function rememberNativeMode(mode, hostname, contexts) {
   await ready;
-  const mode = VKeyRules.modeFromNativeMessage(message);
-  if (!mode) return;
-
-  const eventHostname = VKeyRules.normalizeHostname(message.hostname);
+  const eventHostname = VKeyRules.normalizeHostname(hostname);
   if (!VKeyRules.isValidHostname(eventHostname)) return;
   // No await between here and the new mode being in memory, or a heartbeat
   // could mistake the old mode for a deliberate change.
   lastHotkey = { hostname: eventHostname, mode };
-  if (!enabled) return;
 
+  // The host only reports hotkeys pressed while a context was active, so this
+  // one counts even if routing was paused before the report got here.
   // Configured English is a hard rule, equivalent to a hard app exclusion:
   // hotkeys must not overwrite the remembered soft state for this hostname.
   // The host includes the hostname captured with the hotkey so a quick tab
@@ -352,23 +410,45 @@ async function setMode(hostname, mode, incognito) {
   }
   if (incognito) await savePrivateModes({ ...privateModes, [target]: mode });
   else await saveModes({ ...domainModes, [target]: mode });
+  // Starting the host takes a moment. Do it while the popup is still open, so
+  // the page gets its new mode as soon as it has the focus back.
+  if (dropStaleHotkey(target, mode)) await publishActiveContext();
 }
 
+// Forgets one website, or all of them for null. The answer holds what is gone,
+// for restoreModes().
 async function forgetModes(hostname) {
   await ready;
-  if (hostname === null) {
-    await savePrivateModes({});
-    await saveModes({});
-    return;
-  }
-  const target = VKeyRules.normalizeHostname(hostname);
-  const without = (modes) => {
-    const next = { ...modes };
-    delete next[target];
-    return next;
+  const target = hostname === null ? null : VKeyRules.normalizeHostname(hostname);
+  const split = (modes) => {
+    const gone = {};
+    const kept = {};
+    for (const [name, mode] of Object.entries(modes)) {
+      (target === null || name === target ? gone : kept)[name] = mode;
+    }
+    return { gone, kept };
   };
-  await savePrivateModes(without(privateModes));
-  await saveModes(without(domainModes));
+  const normal = split(domainModes);
+  const hidden = split(privateModes);
+  await savePrivateModes(hidden.kept);
+  await saveModes(normal.kept);
+  return { forgotten: { normal: normal.gone, private: hidden.gone } };
+}
+
+// What was remembered again in the meantime is newer and stays.
+async function restoreModes(forgotten) {
+  await ready;
+  const { normal, private: hidden } = forgotten || {};
+  await savePrivateModes({ ...hidden, ...privateModes });
+  await saveModes({ ...normal, ...domainModes });
+  await forgetClosedIncognito();
+}
+
+// What is stored now. The copy in memory follows a moment after an edit made in
+// the popup or the options page.
+async function readRules() {
+  const stored = await api.storage.local.get({ rules: [] });
+  return VKeyRules.normalizeRules(stored.rules);
 }
 
 async function setSyncError(text) {
@@ -392,9 +472,11 @@ async function readSyncRules() {
 // Returns true when the local rules changed.
 async function reconcileSync() {
   if (!syncRules || !api.storage.sync) return false;
-  let changed = false;
+  const before = rules;
   try {
     const remote = await readSyncRules();
+    // Read after that wait, or an edit made during it would be overwritten.
+    rules = await readRules();
     let next = rules;
     if (remote && !same(remote, rules)) {
       if (syncBase && same(rules, syncBase)) next = remote;
@@ -404,7 +486,6 @@ async function reconcileSync() {
     }
     if (!same(next, rules)) {
       rules = next;
-      changed = true;
       await api.storage.local.set({ rules });
     }
     if (!remote || !same(next, remote)) await api.storage.sync.set({ rules: next });
@@ -417,7 +498,7 @@ async function reconcileSync() {
     // Typically the 8 KB per-item quota: keep working locally and say so.
     await setSyncError(errorText(error, "storage.sync"));
   }
-  return changed;
+  return !same(rules, before);
 }
 
 async function handleStorageChange(changes, area) {
@@ -447,24 +528,16 @@ async function handleStorageChange(changes, area) {
       }
       dirty = (await reconcileSync()) || dirty;
     }
-    // A settings write can be what woke the worker, in which case loadState
-    // has already read the new value. Compare the change's own old and new
-    // values, never the in-memory copy, to see that something switched.
     if (changes.persistModes) {
       const next = changes.persistModes.newValue === true;
-      persistModes = next;
-      if (next !== (changes.persistModes.oldValue === true)) {
-        // Move the remembered modes so only one storage area ever holds them.
-        const from = next ? api.storage.session : api.storage.local;
-        const to = next ? api.storage.local : api.storage.session;
-        const stored = await from.get({ [MODES_KEY]: {} });
-        const moved = VKeyRules.normalizeDomainModes(stored[MODES_KEY]);
-        dirty = dirty || !same(moved, domainModes);
-        domainModes = moved;
-        await to.set({ [MODES_KEY]: moved });
-        await from.remove(MODES_KEY);
+      // A switch that woke the worker has been dealt with in loadState.
+      if (next !== persistModes) {
+        persistModes = next;
+        await moveModes();
       }
     }
+    // Here loadState has only read the new value, so compare the change's own
+    // old and new values to see that something switched.
     if (changes.syncRules) {
       const next = changes.syncRules.newValue === true;
       syncRules = next;
@@ -483,7 +556,10 @@ async function handleStorageChange(changes, area) {
     if (changes.rules) dirty = (await reconcileSync()) || dirty;
   }
   if (changes[MODES_KEY] && area === (persistModes ? "local" : "session")) {
-    const next = VKeyRules.normalizeDomainModes(changes[MODES_KEY].newValue);
+    // What is stored now, not what the event carries: another mode may have
+    // been saved while the event was waiting its turn.
+    const stored = await modesArea().get({ [MODES_KEY]: {} });
+    const next = VKeyRules.normalizeDomainModes(stored[MODES_KEY]);
     if (!same(next, domainModes)) {
       domainModes = next;
       dirty = true;
@@ -528,20 +604,23 @@ async function cycleRouteForActiveTab() {
   // While paused the badge says OFF whatever the rule is, so a press would
   // change a rule without anyone noticing.
   if (!enabled) return;
-  const context = await getActiveContext();
-  if (!context.hostname) return;
-  const scope = VKeyRules.defaultScope(context.hostname, rules);
-  const route = VKeyRules.nextRoute(VKeyRules.routeForHostname(context.hostname, rules));
-  await api.storage.local.set({
-    rules: VKeyRules.applyRoute(rules, context.hostname, scope, route)
-  });
+  const [tab] = await api.tabs.query({ active: true, lastFocusedWindow: true });
+  const hostname = VKeyRules.siteForTab(tab);
+  if (!hostname) return;
+  const current = await readRules();
+  const scope = VKeyRules.defaultScope(hostname, current);
+  const route = VKeyRules.nextRoute(VKeyRules.routeForHostname(hostname, current));
+  await api.storage.local.set({ rules: VKeyRules.applyRoute(current, hostname, scope, route) });
 }
 
 async function loadState() {
   const [stored, session] = await Promise.all([
     api.storage.local.get(LOCAL_DEFAULTS),
-    api.storage.session.get({ [MODES_KEY]: {}, [PRIVATE_MODES_KEY]: {} })
+    api.storage.session.get({
+      [MODES_KEY]: null, [PRIVATE_MODES_KEY]: {}, [NATIVE_STATE_KEY]: nativeState
+    })
   ]);
+  nativeState = session[NATIVE_STATE_KEY];
   enabled = stored.enabled !== false;
   rules = VKeyRules.normalizeRules(stored.rules);
   persistModes = stored.persistModes === true;
@@ -552,8 +631,11 @@ async function loadState() {
   language = VKeyI18n.normalizeLanguage(stored.language);
   // Capped so a clock that was once set far ahead cannot postpone the check.
   nextUpdateCheckAt = Math.min(Number(stored.updateNextCheckAt) || 0, Date.now() + UPDATE_CHECK_MS);
-  domainModes = VKeyRules.normalizeDomainModes((persistModes ? stored : session)[MODES_KEY]);
   privateModes = VKeyRules.normalizeDomainModes(session[PRIVATE_MODES_KEY]);
+  const [current, previous] = persistModes ? [stored, session] : [session, stored];
+  domainModes = VKeyRules.normalizeDomainModes({ ...previous[MODES_KEY], ...current[MODES_KEY] });
+  // The setting was switched while no worker was running to move them.
+  if (previous[MODES_KEY] !== null) await moveModes();
 }
 
 // Tab events can wake the worker before storage has been read. Every publish
@@ -579,34 +661,56 @@ api.tabs.onUpdated.addListener((tabId, change, tab) => {
 if (api.tabs.onRemoved) {
   api.tabs.onRemoved.addListener((tabId) => badgeCache.delete(tabId));
 }
-api.windows.onFocusChanged.addListener(() => {
+api.windows.onFocusChanged.addListener((windowId) => {
+  // The user may be coming back from switching browser support on in VKey: do
+  // not make them wait out a long delay.
+  if (windowId !== api.windows.WINDOW_ID_NONE) {
+    nextConnectAt = Math.min(nextConnectAt, lastConnectAt + RECONNECT_MIN_MS);
+  }
   publishActiveContext();
 });
 api.windows.onRemoved.addListener(() => {
   enqueue(forgetClosedIncognito).catch(() => {});
 });
+// The popup keeps this connection for as long as it is open.
+api.runtime.onConnect.addListener((popup) => {
+  // Fetches a hotkey that an older host has not reported yet, before anything
+  // chosen in the popup could be mistaken for the earlier of the two.
+  publishActiveContext();
+  popup.onDisconnect.addListener(() => {
+    // The page gets the focus back a moment later.
+    focusRechecks = FOCUS_RECHECKS;
+    publishActiveContext();
+  });
+});
 api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message.type !== "string") return undefined;
   if (message.type === "get-native-status") {
-    if (!port) {
-      // Someone is looking at the popup: retry now instead of waiting out the
-      // backoff. The popup asks again shortly and sees the result.
-      reconnectDelay = RECONNECT_MIN_MS;
-      nextConnectAt = 0;
-      publishActiveContext();
-    }
-    sendResponse(nativeState);
-    return undefined;
+    // The question itself may have started this worker. Answering before the
+    // stored state is back would claim "connecting", and a retry that fails
+    // like the last one would never correct it.
+    ready.then(() => {
+      if (!port) {
+        // Someone is looking at the connection: retry now instead of waiting
+        // out the delay. The outcome reaches them through storage.session.
+        reconnectDelay = RECONNECT_MIN_MS;
+        nextConnectAt = 0;
+        publishActiveContext();
+      }
+      sendResponse(nativeState);
+    });
+    return true;
   }
   const hostname = String(message.hostname || "");
   const tasks = {
     "set-mode": () => setMode(hostname, message.mode, message.incognito === true),
     "forget-mode": () => forgetModes(hostname),
-    "forget-all-modes": () => forgetModes(null)
+    "forget-all-modes": () => forgetModes(null),
+    "restore-modes": () => restoreModes(message.forgotten)
   };
   if (Object.prototype.hasOwnProperty.call(tasks, message.type)) {
     enqueue(tasks[message.type]).then(
-      () => sendResponse({ ok: true }),
+      (result) => sendResponse({ ok: true, ...result }),
       (error) => sendResponse({ ok: false, error: errorText(error, "failed") })
     );
     return true;
@@ -631,7 +735,7 @@ checkForUpdate();
 setInterval(() => {
   // With no host and the backoff still running there is nothing to send, and
   // skipping the tick lets an idle worker go back to sleep.
-  if (port || Date.now() >= nextConnectAt) publishActiveContext();
+  if (port || mayConnect()) publishActiveContext();
   // A browser left open for days still gets its daily check.
   if (Date.now() >= nextUpdateCheckAt) checkForUpdate();
 }, HEARTBEAT_MS);
